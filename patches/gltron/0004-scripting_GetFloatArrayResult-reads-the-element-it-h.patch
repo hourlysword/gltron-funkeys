@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Sun, 22 Nov 2026 14:28:47 -0500
+Subject: [PATCH] scripting_GetFloatArrayResult() reads the element it has just
+ pushed
+
+It read each number from stack index 2, which is where the element sits
+only when the Lua stack was empty before the table was fetched. Called
+from inside a Lua function that took an argument, as when main.lua starts
+the timedemo with SetCallback("timedemo"), index 2 is the table itself,
+every element came back as 0, and the cycles and their trails were black.
+
+Read the top of the stack instead.
+---
+ nebu/scripting/scripting.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/nebu/scripting/scripting.c b/nebu/scripting/scripting.c
+index 0fa39c0..8fdac05 100644
+--- a/nebu/scripting/scripting.c
++++ b/nebu/scripting/scripting.c
+@@ -127,7 +127,7 @@ void scripting_GetFloatArrayResult(float *f, int n) {
+   for(i = 0; i < n; i++) {
+     lua_rawgeti(L, -1, i + 1);
+     if(lua_isnumber(L, -1)) {
+-      *(f + i) = (float)lua_tonumber(L, 2);
++      *(f + i) = (float)lua_tonumber(L, -1);
+     } else {
+       fprintf(stderr, "element %d is not number!\n", i);
+     }

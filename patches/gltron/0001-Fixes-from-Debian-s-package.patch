@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Sun, 22 Nov 2026 14:24:13 -0500
+Subject: [PATCH] Fixes from Debian's package
+
+Four of the patches Debian's gltron 0.70final-14 carries, as they are:
+
+amd64-ai.patch: the computer players' last-turn time is an unsigned int,
+not a long, so they behave the same on 64-bit machines (Debian bug 255765).
+
+amd64-gcc40.patch, by Andreas Jochens: getDist() compared two floats with
+"n[0] == n[1] == 0"; the font's texture ids are unsigned (Debian bug 286782).
+
+gcc30.patch: liolib.c no longer defines __USE_MISC itself, which breaks
+the C library's headers.
+
+fix-prototypes.patch, by Andreas Moog: scripting_RunFile(), scripting_Run(),
+scripting_RunFormat() and main() take the const pointers their prototypes
+declare (Debian bugs 701289 and 548384).
+
+Debian's packaging is GPL 2 or later, like GLtron.
+---
+ lua/src/lib/liolib.c         | 2 +-
+ nebu/scripting/scripting.c   | 6 +++---
+ src/gltron.c                 | 2 +-
+ src/include/game/game_data.h | 2 +-
+ src/include/video/fonttex.h  | 2 +-
+ src/video/trail.c            | 2 +-
+ 6 files changed, 8 insertions(+), 8 deletions(-)
+
+diff --git a/lua/src/lib/liolib.c b/lua/src/lib/liolib.c
+index a6dc43e..59128e8 100644
+--- a/lua/src/lib/liolib.c
++++ b/lua/src/lib/liolib.c
+@@ -8,7 +8,7 @@
+ 
+ #include <ctype.h>
+ #include <stdio.h>
+-#define __USE_MISC /* for mkstemp() */
++/*#define __USE_MISC */ /* for mkstemp() */
+ #include <stdlib.h>
+ #include <string.h>
+ #include <time.h>
+diff --git a/nebu/scripting/scripting.c b/nebu/scripting/scripting.c
+index e26bc77..0fa39c0 100644
+--- a/nebu/scripting/scripting.c
++++ b/nebu/scripting/scripting.c
+@@ -169,16 +169,16 @@ int scripting_CopyStringResult(char *s, int len) {
+   return status;
+ }    
+ 
+-void scripting_RunFile(char *name) {
++void scripting_RunFile(const char *name) {
+   lua_dofile(L, name);
+ }
+ 
+-void scripting_Run(char *command) {
++void scripting_Run(const char *command) {
+   /* fprintf(stderr, "[command] %s\n", command); */
+   lua_dostring(L, command);
+ }
+ 
+-void scripting_RunFormat(char *format, ... ) {
++void scripting_RunFormat(const char *format, ... ) {
+   char buf[4096];
+   va_list ap;
+   va_start(ap, format);
+diff --git a/src/gltron.c b/src/gltron.c
+index 09185c5..aa9cf31 100644
+--- a/src/gltron.c
++++ b/src/gltron.c
+@@ -9,7 +9,7 @@
+ #include "base/util.h"
+ #include "SDL.h"
+ 
+-int main(int argc, char *argv[] ) {
++int main(int argc, const char *argv[] ) {
+ 	initSubsystems(argc, argv);
+ 	runScript(PATH_SCRIPTS, "main.lua");
+   return 0;
+diff --git a/src/include/game/game_data.h b/src/include/game/game_data.h
+index 88e035d..28a1c4d 100644
+--- a/src/include/game/game_data.h
++++ b/src/include/game/game_data.h
+@@ -71,7 +71,7 @@ typedef struct Data {
+ typedef struct AI {
+   int active;
+   int tdiff;
+-  long lasttime;
++  unsigned int lasttime;
+ 	segment2 left, right, front, backleft;
+ } AI;
+ 
+diff --git a/src/include/video/fonttex.h b/src/include/video/fonttex.h
+index f8ebbee..55f7238 100644
+--- a/src/include/video/fonttex.h
++++ b/src/include/video/fonttex.h
+@@ -10,7 +10,7 @@ typedef struct {
+   int lower; /* lowest ascii character (normally: 32) */
+   int upper; /* highest ascii character (normally: 126) */
+ 
+-  int *texID;
++  unsigned int *texID;
+ 
+   char *fontname;
+   char *bitmapname;
+diff --git a/src/video/trail.c b/src/video/trail.c
+index f1b276d..264204f 100644
+--- a/src/video/trail.c
++++ b/src/video/trail.c
+@@ -19,7 +19,7 @@ float getDist(segment2 *s, float* eye) {
+   n[1] = s->vStart.v[1] - s->vDirection.v[0];
+   tmp[0] = eye[0] - s->vStart.v[0];
+   tmp[1] = eye[1] - s->vStart.v[1];
+-  if(n[0] == n[1] == 0) return length(tmp);
++  if(n[0] == 0 && n[1] == 0) return length(tmp);
+   return abs(scalarprod2(n, tmp) / length(n));
+ }
+ 

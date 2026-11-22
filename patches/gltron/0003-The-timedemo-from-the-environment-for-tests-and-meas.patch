@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Sun, 22 Nov 2026 14:27:42 -0500
+Subject: [PATCH] The timedemo from the environment, for tests and measurements
+
+GLTRON_TIMEDEMO=1 starts the built-in timedemo instead of the menu and
+leaves when its round is over. main.lua already had this mode behind an
+"if(nil)".
+
+GLTRON_TIMEDEMO_FRAMES=n stops it after n frames, and
+GLTRON_TIMEDEMO_SHOTS=n writes a PNG screenshot of every n-th frame to
+the snapshot folder, taken before the buffers are swapped.
+
+At the end the demo prints its frame count, its time and a hash of every
+cycle's position, direction and speed at every frame: the same game must
+give the same hash on every machine and with every renderer.
+---
+ scripts/main.lua    |  5 ++--
+ src/game/timedemo.c | 56 ++++++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 58 insertions(+), 3 deletions(-)
+
+diff --git a/scripts/main.lua b/scripts/main.lua
+index f567e80..38c2558 100644
+--- a/scripts/main.lua
++++ b/scripts/main.lua
+@@ -15,8 +15,9 @@ RETURN_GUI_ESCAPE = 11
+ RETURN_PROMPT_ESCAPE = 12
+ RETURN_PAUSE_ESCAPE = 13
+ 
+--- enable below to run in timedemo-only mode
+-if(nil) then
++-- timedemo-only mode, for tests and measurements: GLTRON_TIMEDEMO=1 in the
++-- environment
++if(getenv("GLTRON_TIMEDEMO")) then
+ 	SetCallback("timedemo")
+ 	SystemMainLoop()
+ 	exit()
+diff --git a/src/game/timedemo.c b/src/game/timedemo.c
+index 38b9d05..f4e5adb 100644
+--- a/src/game/timedemo.c
++++ b/src/game/timedemo.c
+@@ -1,8 +1,44 @@
+ #include "game/gltron.h"
+ 
++#include <stdio.h>
++#include <stdlib.h>
++
+ static int startTime = 0;
+ static int frames = 0;
+ 
++/* test hooks, set from the environment (see initTimedemo) */
++static int frameLimit = 0; /* stop after this many frames */
++static int shotEvery = 0; /* a PNG screenshot of every n-th frame */
++static unsigned int stateHash = 0; /* every cycle's state at every frame */
++
++static void hashBytes(const void *data, int n) {
++	const unsigned char *p = (const unsigned char*) data;
++	while(n--) {
++		stateHash ^= *p++;
++		stateHash *= 16777619u; /* FNV-1a */
++	}
++}
++
++static void hashState(void) {
++	int i;
++	for(i = 0; i < game->players; i++) {
++		Data *data = game->player[i].data;
++		float x, y;
++		getPositionFromData(&x, &y, data);
++		hashBytes(&x, sizeof(x));
++		hashBytes(&y, sizeof(y));
++		hashBytes(&data->dir, sizeof(data->dir));
++		hashBytes(&data->speed, sizeof(data->speed));
++	}
++}
++
++static void displayTimedemo(void) {
++	drawGame();
++	if(shotEvery && frames % shotEvery == 0)
++		doPngScreenShot(gScreen);
++	SystemSwapBuffers();
++}
++
+ void idleTimedemo(void) {
+ 	int t;
+ 	int i, j;
+@@ -64,6 +100,9 @@ void idleTimedemo(void) {
+ 	scripting_RunGC();
+ 	SystemPostRedisplay();
+ 	frames++;
++	hashState();
++	if(frameLimit && frames >= frameLimit)
++		SystemExitLoop(RETURN_TIMEDEMO_ABORT);
+ 	game2->time.lastFrame += 20;
+ }
+ 
+@@ -86,6 +125,18 @@ void initTimedemo(void) {
+ 	int i = 0;
+ 
+ 	printf("-- initializing timedemo\n");
++
++	/* GLTRON_TIMEDEMO_FRAMES=n stops the demo after n frames (otherwise it
++		 runs until the round is over); GLTRON_TIMEDEMO_SHOTS=n writes a PNG
++		 screenshot of every n-th frame to the snapshot folder */
++	{
++		const char *s;
++		s = getenv("GLTRON_TIMEDEMO_FRAMES");
++		frameLimit = s ? atoi(s) : 0;
++		s = getenv("GLTRON_TIMEDEMO_SHOTS");
++		shotEvery = s ? atoi(s) : 0;
++	}
++	stateHash = 2166136261u;
+ 	
+ 	frames = 0;
+ 	startTime = SystemGetElapsedTime();
+@@ -139,6 +190,9 @@ void exitTimedemo(void) {
+ 		// displayMessage(TO_STDERR | TO_CONSOLE, "dt: %d, frames: %d\n", dt, frames);
+ 		// actually, this would be a good reason to abort with a fatal error
+ 	}
++	/* the same game gives the same state on every machine and in every build */
++	fprintf(stderr, "timedemo: %d frames in %d ms, state %08x\n",
++					frames, dt, stateHash);
+ 
+   setSettingf("speed", saveRules.speed);
+ 	setSettingi("eraseCrashed", saveRules.eraseCrashed);
+@@ -146,7 +200,7 @@ void exitTimedemo(void) {
+ }
+ 
+ Callbacks timedemoCallbacks = {
+-	displayGame, idleTimedemo, keyTimedemo, initTimedemo, exitTimedemo,
++	displayTimedemo, idleTimedemo, keyTimedemo, initTimedemo, exitTimedemo,
+ 	initGLGame, NULL /* mouse button */, NULL /* mouse motion */, "timedemo"
+ };
+ 

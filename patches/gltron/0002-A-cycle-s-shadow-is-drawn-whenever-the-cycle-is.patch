@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Sun, 22 Nov 2026 14:24:27 -0500
+Subject: [PATCH] A cycle's shadow is drawn whenever the cycle is
+
+drawCam() decided whether to draw a shadow during a turn with
+"! camType == CAM_TYPE_COCKPIT || p != &game->player[i]", which reads as
+"(!camType) == 2 || ...": the first half is never true, so the other
+players' shadows vanished for the length of every turn they made, while
+their cycles stayed on screen.
+
+Use the rule drawPlayers() applies to the cycles themselves: only the
+viewer's own cycle, in the cockpit camera, is left out while it turns.
+---
+ src/video/gamegraphics.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/video/gamegraphics.c b/src/video/gamegraphics.c
+index d2108c2..36fbcb8 100644
+--- a/src/video/gamegraphics.c
++++ b/src/video/gamegraphics.c
+@@ -376,8 +376,8 @@ void drawCam(Player *p, PlayerVisual* pV) {
+     int lod = playerVisible(p, game->player + i);
+ 		if (lod >= 0) {
+ 			int drawTurn = 1;
+-			if (! gSettingsCache.camType == CAM_TYPE_COCKPIT ||
+-	 			p != &game->player[i])
++			if (gSettingsCache.camType == CAM_TYPE_COCKPIT &&
++					p == &game->player[i])
+ 				drawTurn = 0;
+ 			drawCycleShadow(gPlayerVisuals + i, game->player + i, lod, drawTurn);
+ 		}

@@ -1,0 +1,5 @@
+# Everything here is used on Linux (WSL, the test VM, the console): text files stay LF in every checkout, whatever
+# core.autocrlf says. Patches carry upstream's own line endings and must not be touched.
+* text=auto eol=lf
+*.patch -text
+*.png binary

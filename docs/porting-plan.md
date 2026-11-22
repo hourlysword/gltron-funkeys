@@ -1,0 +1,372 @@
+# Porting plan
+
+Status: plan drafted and its questions answered 2026-11-22 (see the end). M0 done the same day: upstream fetched and
+pinned, built for the PC on real OpenGL, the timedemo running and repeatable, the OpenGL calls listed. Next: M1.
+
+Numbers are marked *(upstream)* when they come from GLtron's source or its packagers, *(console)* when measured on a
+FunKey S in my other FunKey S projects, and *(estimate)* when they are guesses that a milestone below replaces with
+a measurement.
+
+## Goal
+
+Play [GLtron](https://sourceforge.net/projects/gltron/) 0.70 on the [FunKey S](https://www.funkey-project.com/): one
+player against three computer players, or two players sharing the console in split screen, the picture filling the
+240×240 screen, with the engine sounds and the music, started from GMenu2X or RetroFE. GLtron's data is free and
+ships inside the OPK, so the player copies one file and its picture and plays.
+
+Speed target: never under 30 pictures a second at the console's own clock (1008 MHz), with 50–60 as the aim once the
+renderer is tuned. If 60 cannot be held, a steady 30 is fine (my choice). M1 measures whether the aim is realistic
+before the renderer is written.
+
+## What upstream gives us
+
+| Fact | Detail |
+|---|---|
+| Release | 0.70, 2003-12-14, `gltron-0.70-source.tar.gz`, 2.2 MB. Every distribution ships this version *(upstream)* |
+| Later code | A 0.71 SVN trunk (last change 2011) and a 0.72 git line (SDL2, Xcode and Visual Studio projects only, iOS work unfinished, 2017). Neither has a release tarball or a known-good Linux build |
+| Licence | GPL 2.0 or later for the code. The art, models, music and sounds have no licence text of their own and have been distributed as part of the GPL game since 1999 (Debian lists the whole package as GPL-2+) |
+| Size | About 19,000 lines of C plus under 1,000 of C++ (the sound mixer), Lua 4.0 bundled. The drawing code is 22 files, roughly 3,500 lines, in `src/video/` |
+| Libraries | SDL 1.2, OpenGL 1.x through `SDL_opengl.h` only (no GLU, no GLEW, no extensions), libpng, zlib, SDL_sound for the WAV effects and the tracker music |
+| Data | 2.3 MB: `art/default` 329 KB, `data` 1.32 MB (models, three WAV effects), `music` 638 KB (one Impulse Tracker module), `scripts` 30 KB of Lua |
+| Platform layer | SDL video, input and sound are already behind `nebu/`. The two calls that need a GPU context, `SDL_SetVideoMode(..., SDL_OPENGL)` and `SDL_GL_SwapBuffers`, sit in one file, `nebu/video/video_system.c` |
+| Timing | Wall-clock time, physics in slices of at most 20 ms, the computer players once per slice. No frame limiter, so the frame rate is free |
+| A built-in benchmark | A deterministic timedemo: fixed 20 ms steps, a fixed seed, four computer players. Its menu entry is commented out but the code is there (`src/game/timedemo.c`) |
+| Models | Lightcycle at three levels of detail: 126, about 490 and about 1,245 triangles; recognizer 292 triangles. OBJ files, no texture coordinates |
+| Textures | Nothing larger than 256×256. Floor, trail and impact are 64×64, the walls 256×64, the four font pages 256×256, and the default skybox faces are 4×4 (flat colours) |
+
+What the game asks of OpenGL, from reading the 0.70 drawing code:
+
+* **Geometry:** immediate mode (quads, lines, line loops, points, quad strips, triangles, fans, polygons) for the
+  world, the text and the effects; vertex arrays with `glDrawElements` and 16-bit indices for the models and the
+  trails. No display lists.
+* **Blending:** three pairs only: `SRC_ALPHA, ONE_MINUS_SRC_ALPHA` (text, logo, floor, walls, shadows, trail lines,
+  optional see-through trails), `SRC_ALPHA, ONE` (halo) and `ONE, ONE` (crash spires, map trails). No alpha test.
+* **Depth:** test and write mask switched often, a 16-bit buffer by default, `glPolygonOffset(1,1)` on the trails
+  and the recognizer.
+* **Lighting:** up to three lights, per-material colours, two-sided, on the models only.
+* **Textures:** RGB8 and RGBA8, mipmaps built by the game itself, repeat and clamp, three texture environments
+  (decal, modulate, replace).
+* **Optional or rare:** fog (only on the untextured grid floor), stencil shadows (off by default), smooth lines,
+  the recognizer's outline through `glPolygonMode`, `glReadPixels` for screenshots.
+
+Two things upstream gets wrong for this screen:
+
+* **The view assumes 4:3 and a width divisible by 32.** At 240×240 the stock code would draw a 224×168 view in a
+  corner. The viewport table and the integer `vp_w / 32` have to change.
+* **Text is sized for 640 pixels and up.** The menu's glyph size works out to about 5 pixels for its longest line,
+  the message console to an unreadable strip, the score to 32 pixels. Menus and the HUD need a layout made for 240.
+
+Earlier ports to weak or GPU-less machines, as a warning list: on a Nokia without 3D hardware the game was "very
+poor"; the Pandora, Android and etnaviv ports each dropped the recognizer outline, the shockwaves, the crash spires
+or the exploding model as too slow. SerenityOS runs the stock 0.70 on its own software OpenGL with three small build
+patches, which says the game's OpenGL use is plain. Nobody has published a run on TinyGL or PortableGL.
+
+## The main decision: how to draw without a GPU
+
+The FunKey S has no GPU and its SDK has no OpenGL of any kind. Three ways to get a picture:
+
+| Approach | For | Against |
+|---|---|---|
+| An existing software OpenGL (TinyGL and its forks, Mesa's old swrast) | Least new code on paper | The C TinyGL forks lack alpha blending from texture alpha, `glDrawElements`, `glOrtho` and a dozen entry points the game uses; the one fork that has them is C++ tied to ScummVM's classes; Mesa's swrast is megabytes and slow. None is tuned for this CPU, and my other FunKey S projects rejected this route for its overhead |
+| Rewrite the game's drawing code against a rasteriser | Fastest possible | Touches all 22 drawing files, a large patch series, and the PC build can no longer be compared with real OpenGL |
+| **A small OpenGL 1.x layer of our own, over a rasteriser from my other FunKey S projects** | The game's drawing code stays almost as upstream wrote it; the same game builds against real OpenGL on a PC for picture-by-picture comparison; the rasteriser is already tuned and measured on this console | The layer itself is new: state, matrices, immediate mode, arrays, lighting, texture upload |
+
+**Proposed: the third.** The layer (called `softgl` here) implements exactly the calls listed above and nothing
+else. A call the game makes that the layer lacks fails at link time, which keeps the list honest. Behind it:
+
+* **Vertex stage:** float matrices, lighting per vertex, clipping against the near plane and a guard band,
+  culling, with triangles that cover no pixel centre dropped before their colours are computed.
+* **Rasteriser:** fixed-point spans in 8-pixel segments with a vector depth test, perspective-correct texture
+  coordinates at segment ends, RGB565 colour and a 16-bit depth buffer. Two such rasterisers exist in my other
+  FunKey S projects; the newer one, with span functions generated per pipeline state, is the starting point.
+* **Span functions per state:** the game uses a handful of state combinations (flat, textured decal, textured
+  modulate, each with or without one of three blends and depth write). Each gets a specialised span function; a
+  generic one that is correct for any state covers the rest and logs once when it is hit.
+* **Textures:** converted at upload to 16-bit formats; a texture with no transparent texel is marked opaque so that
+  "blended" floor and wall quads take the opaque path; the mip level is chosen once per triangle, not per pixel.
+* **Left out:** stencil (its menu option goes), smooth lines (ignored), trilinear filtering.
+
+## Expected cost on the console
+
+Unit costs measured on the console at 1296 MHz with one of those rasterisers *(console)*: flat fill 21 million
+pixels a second, texture times vertex colour 8.1, alpha blend 4.7; about 1.1 µs to set up a triangle and 0.5 µs per
+row; 343 ns per vertex; a 240×180 clear 143 µs; memory copies 450–500 MB a second.
+
+A frame of the default view (the camera behind the player's cycle), 57,600 pixels *(estimate)*:
+
+| Part | Reasoning | Estimate |
+|---|---|---|
+| Game logic | Four cycles, 2D segment collisions, three computer players once per 20 ms | under 1 ms |
+| Sound | Five looping sources resampled in float, plus the tracker music, at 22,050 Hz | 1–3 ms per frame's worth |
+| Clear | Colour and depth | 0.4 ms |
+| Sky | Flat colours: part of the clear, or about 25,000 flat pixels | 0–1.2 ms |
+| Floor | About 30,000 textured pixels, opaque path | 3–4 ms |
+| Walls, trails | About 18,000 textured pixels; see-through trails cost about double | 2–3 ms |
+| Cycles and their shadows | With the levels of detail picked for this screen: about 1,700 triangles, most of them a few pixels | 2–3 ms |
+| Text and HUD | A few thousand blended pixels | under 1 ms |
+| Present | One 115 KB copy and a pan; the kernel's rotation of each picture takes a few percent of the CPU on top | 1–2 ms |
+
+That sums to 11–18 ms, so 30 pictures a second with room to spare and 50–60 within reach on ordinary frames. The
+display is refreshed about 59 times a second, so 60 is the ceiling. The weak points of the estimate are the sound
+(float mixing and the tracker decoder have never been measured on this CPU) and frames with many small triangles,
+where setup cost dominates.
+
+## Architecture
+
+```
+        GMenu2X or RetroFE + opkrun (OPK mounted at /opk)
+                         |
+                         v  opk/gltron.sh (data dir, logs, amplifier on, clock restored at exit)
+ +-----------------------------------------------------------------------------+
+ | gltron: upstream 0.70 + patches/gltron                                      |
+ |  src/ (game, AI, menus in Lua 4.0, drawing code)      almost unchanged      |
+ |  nebu/ (video, input, audio, scripting)               small patches         |
+ +---------------+---------------------------+---------------------------------+
+                 | gl* calls                 | SDL 1.2 events, audio, timer
+                 v                           v
+ +-------------------------------+  +------------------------------------------+
+ | src/softgl: OpenGL 1.x subset |  | src/funkey: console layer                |
+ |  state, matrices, lighting    |  |  display: SDL 1.2 surface on fb0,        |
+ |  immediate mode, arrays       |  |    FBIOPAN once per picture              |
+ |  clip, cull, project          |  |  keys: the FunKey's buttons              |
+ |  spans (NEON), RGB565 + Z16   |  |  power-off takeover, amplifier, volume,  |
+ +---------------+---------------+  |    brightness, CPU clock, logs           |
+                 | 240x240 RGB565   |  the FunKey menu                         |
+                 +----------------->|  sound: (L+R)/2 to the right channel     |
+                                    +------------------------------------------+
+ Links: libSDL-1.2.so.0 and libc.so from the console; everything else static
+ (libpng, zlib, SDL_sound with its WAV and MikMod decoders, Lua, the C++ runtime),
+ plus libfkm.a: the console's own maths library gets floor, ceil and round wrong.
+```
+
+## Decisions (proposed)
+
+* **Version 0.70.** It is the release everyone ships, it is SDL 1.2 like the console, and it has a working Unix
+  build. The later lines add little a 240-pixel screen can show and have no Linux build files.
+* **Upstream pinned, our changes as a patch series** (the workflow of my other FunKey S projects):
+  `scripts/fetch-upstream.sh` downloads the 0.70 tarball, checks its SHA-256, and unpacks it into a git work tree
+  under `$GFK_WORK` in WSL; `patches/gltron/` holds the changes to upstream's files. New code that is ours alone
+  (`softgl`, the console layer) is ordinary source in this repository, not patches. Debian's fixes for real bugs
+  (a wrong comparison in `trail.c`, an operator-precedence bug in the camera code, type fixes) open the series,
+  credited to Debian.
+* **Our own build files.** Upstream's 2003 autotools setup is not worth cross-compiling. One `CMakeLists.txt` here
+  lists upstream's sources from the work tree plus `src/`, with the toolchain files from my other FunKey S projects.
+* **Three builds:** `host-gl` (upstream on real OpenGL, Mesa under Xvfb, for reference pictures), `host-soft` (the
+  same game on `softgl`, a 240×240 window or headless screenshots) and `funkey`.
+* **Toolchain:** GCC 14 `arm-linux-musleabihf` with the FunKey SDK 2.3.0 sysroot, shared with my other FunKey S
+  projects under `$GFK_SHARED`. Flags `-march=armv7ve -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -mthumb -O2`
+  with unused sections dropped. `-ffast-math` only inside `softgl` (NEON float compares need it), never in the
+  game's own code, so the timedemo plays the same on PC and ARM.
+* **Linking:** SDL 1.2 from the console, since every firmware has it for its launchers; everything else static.
+  `check-elf.sh` enforces the list and refuses maths imports from the console's C library.
+* **Picture:** the 3D view fills 240×240 with a square projection. No 4:3 mode: a 3D view has no fixed shape to
+  preserve, so nothing is stretched.
+* **One or two players (my choice).** One player against up to three computer players, or two players on the one
+  console, each with a view of their own, with computer players filling the arena. Upstream already has the
+  two-view layout; it needs the same fit to 240×240 as the single view. Two 240×120 views one above the other give
+  the wider picture; two 120×240 views side by side put each view on its player's side of the console. Picked at a
+  play test. The three- and four-player layouts, the joystick code, the resolution menu, windowed mode and the
+  screenshot keys go. The mouse camera goes; the circling, behind and cockpit cameras stay.
+* **Menus and HUD remade for 240 pixels:** shorter labels, a minimum glyph height, options that do not apply
+  removed. Whether upstream's 32-pixel-cell fonts stay readable when drawn at 8–12 pixels is checked in M2; the
+  fallback is a pixel font drawn 1:1.
+* **Sound:** the game's own mixer stays. The device's real rate is honoured (the stock code ignores what the device
+  opened at, which plays at the wrong speed), the last stage writes (L+R)/2 to the right channel, the speaker's, and
+  the mixer's `printf` calls leave the audio callback. Music through SDL_sound's MikMod decoder as upstream does;
+  libxmp-lite is the fallback if that decoder is wrong or costly on the module.
+* **Controls (my choice, 2026-11-22):**
+
+  | FunKey | One player | Two players | In the game's menus |
+  |---|---|---|---|
+  | D-pad Left / Right | turn | player 1 turns | change a value |
+  | D-pad Up / Down | | | move |
+  | A | boost (hold) | player 2 turns right | confirm |
+  | Y | | player 2 turns left | |
+  | B | | | back |
+  | X | next camera | | |
+  | L | glance left (hold) | player 1 boosts (hold) | |
+  | R | glance right (hold) | player 2 boosts (hold) | |
+  | Start | pause, resume | pause, resume | confirm |
+  | Fn | the game's menu | the game's menu | back |
+  | Menu | FunKey menu | FunKey menu | FunKey menu |
+
+  With two players nobody can glance or change the camera: every button is taken. Which of the four right-hand
+  buttons turn for player 2 (Y and A here, the left and right ones) is checked at the play test.
+* **Stretch goal: the buttons rebound from the game's menu.** Upstream has a key-configuration menu to build on;
+  it would show the FunKey's button names.
+* **The FunKey menu:** VOLUME, BRIGHTNESS, SHOW FPS, OVERCLOCK, EXIT GAME, adapted from my other FunKey S projects
+  (SDL 1.2, C). No save and load items: a round lasts a minute or two and the game has nothing to save in it.
+* **Power-off:** settings written, exit inside the console's 0.1 s. Instant Play reopens the game at its title.
+* **Data on the card:** `/mnt/FunKey/gltron/` holds the settings file and `logs/`. The game's data is read from the
+  OPK.
+* **Icons:** `gltron.png`, 32×32, in the OPK for GMenu2X, and `gltron_funkey-s.png`, 60×60 with a transparent
+  background, next to the OPK for RetroFE. One script makes both from one source picture. A drawn draft exists from
+  M0 so the OPK has an icon during development; the final one is a picture of the game's own cycle and trail,
+  rendered by this port.
+* **Licence:** GPL 2.0 or later, as upstream. New files carry `SPDX-License-Identifier: GPL-2.0-or-later`.
+
+### Taken from my other FunKey S projects
+
+| Finding or piece | Here |
+|---|---|
+| A triangle rasteriser with NEON spans, generated per-state span functions and a NEON vertex stage, with its fill-rate benchmark | the back end of `softgl`, and the unit costs above |
+| SDL 1.2 on the console: `SDL_HWSURFACE` at 240×240×16, no double buffer, `FBIOPAN_DISPLAY` once per picture (4–12% faster), `SDL_NOMOUSE` | `src/funkey/display.c` |
+| The buttons arrive as keyboard keys (`u d l r a b x y m n s k q`) | `src/funkey/keys.c` |
+| FunKey-OS's maths library is wrong (built with `-Ofast`) | `libfkm.a` linked whole, maths imports refused |
+| Only the launchers' libraries are sure to exist on every firmware | static linking, `check-elf.sh` |
+| Speaker on the right channel only; the codec plays at 44,062.5 Hz; the amplifier is switched off by RetroFE | (L+R)/2 to the right, amplifier on at start and off in the menu |
+| Power-off gives 0.1 s | signal thread, settings saved, exit, watchdog |
+| The in-game menu in the style of the console's own emulators | `src/funkey/menu.c` |
+| 1296 MHz needs the K=2, M=1 PLL factors; +20–30% | OVERCLOCK in the menu, the launcher restores the clock |
+| A7 tuning: divisions are slow, prefetch ahead of NEON loops, time gains are smaller than instruction-count gains | M4 |
+| A FunKey-like VM (SDL 1.2 on a 240×240 framebuffer, fake buttons, stand-ins for the console's commands) | every OPK before the console |
+| Instruction counts per function under QEMU; profile-guided optimisation, +4–5% | M1, M2, M4 |
+| OPK, kit and release scripts, the licences folder in the OPK, the icon scripts | `scripts/funkey/`, `opk/` |
+
+Code moves by its licence: pieces I wrote entirely myself move freely, GPL 2.0-or-later pieces fit this project
+as they are, and anything derived from code with other terms stays where it is and is only read.
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `docs/` | This plan and one write-up per milestone |
+| `src/softgl/` | The OpenGL 1.x subset: header, state, vertex stage, rasteriser, span generator, tests, benchmark |
+| `src/funkey/` | The console layer: display, keys, power-off, sound output, menu, settings |
+| `src/third_party/` | Libraries built in, each with its licence |
+| `patches/gltron/` | Our changes to upstream 0.70 |
+| `cmake/`, `CMakeLists.txt` | Toolchain files and the build |
+| `opk/` | Desktop file, launcher, icon sources and scripts |
+| `scripts/` | `env.sh`, `fetch-upstream.sh`, `export-patches.sh`, `build.sh`; `funkey/`, `measure/`, `device/`, `vm/` |
+
+Ignored by git: build output, `*.opk`, the upstream work tree, logs brought back from tests, and `docs-private/`.
+
+## Milestones
+
+### M0: ground work (2026-11-22)
+
+- [x] Local git repository, `.gitignore`, `.gitattributes` and `LICENSE` (upstream's `COPYING`: the GPL, version 2)
+- [x] `scripts/env.sh`, `fetch-upstream.sh`, `export-patches.sh`. The tarball's SHA-256 is the one SerenityOS's
+      port pins for the same file; it unpacks to 341 files in `$GFK_WORK/gltron`, one commit tagged `gltron-0.70`
+- [x] `host-gl` (`scripts/build.sh`, `CMakeLists.txt`): upstream built for the PC with GCC 14 against SDL 1.2,
+      SDL_sound, libpng, zlib and Mesa; 288 KB of code. With Debian's fixes it compiles as it is
+- [x] The patch series so far, `patches/gltron/`:
+      0001 four of Debian's fixes (types, a float comparison, prototypes);
+      0002 the other players' shadows no longer vanish while they turn (an operator-precedence bug; Debian's fix
+      for it hides every cycle's shadow during its turn instead);
+      0003 the timedemo from the environment (`GLTRON_TIMEDEMO`, a frame limit, screenshots, a state hash);
+      0004 a Lua glue function read array elements from a fixed stack slot: in the timedemo every colour came back
+      black;
+      0005 the default music track's name matches the file that ships
+- [x] The timedemo (`scripts/measure/timedemo.sh`): one round of 378 frames, the same state hash (`46c87f43`) on
+      every run and at every window size, about 100 pictures a second on Mesa's software renderer under Xvfb. At
+      240×240 the stock game draws a 224×168 view in the bottom-left corner, as expected
+- [x] The OpenGL calls the game links against (`scripts/measure/gl-calls.sh`): 72 functions, listed below
+- [x] Draft icons at 32×32 and 60×60 and the script that makes them (`opk/make-icons.py`)
+
+The 72 OpenGL functions, which is the whole of what `softgl` must provide:
+
+* **Frame and state:** `glClear`, `glClearColor`, `glClearStencil`, `glViewport`, `glEnable`, `glDisable`,
+  `glBlendFunc`, `glDepthMask`, `glCullFace`, `glShadeModel`, `glPolygonMode`, `glPolygonOffset`, `glPointSize`,
+  `glStencilFunc`, `glStencilOp`, `glFogfv`, `glFogi`, `glGetError`, `glGetFloatv`, `glGetIntegerv`,
+  `glReadPixels`
+* **Matrices:** `glMatrixMode`, `glLoadIdentity`, `glLoadMatrixf`, `glMultMatrixf`, `glPushMatrix`, `glPopMatrix`,
+  `glTranslatef`, `glRotatef`, `glRotated`, `glScalef`, `glOrtho`, `glFrustum`
+* **Immediate mode:** `glBegin`, `glEnd`, `glVertex2d`, `glVertex2f`, `glVertex2i`, `glVertex3d`, `glVertex3f`,
+  `glVertex3fv`, `glVertex3i`, `glNormal3fv`, `glTexCoord2f`, `glTexCoord2fv`, `glTexCoord2i`, `glColor3d`,
+  `glColor3f`, `glColor3fv`, `glColor3ubv`, `glColor4f`, `glColor4fv`
+* **Arrays:** `glEnableClientState`, `glDisableClientState`, `glVertexPointer`, `glNormalPointer`,
+  `glTexCoordPointer`, `glColorPointer`, `glDrawElements`
+* **Lighting:** `glLightfv`, `glLightModelfv`, `glLightModeli`, `glMaterialf`, `glMaterialfv`, `glColorMaterial`
+* **Textures:** `glGenTextures`, `glDeleteTextures`, `glBindTexture`, `glTexImage2D`, `glTexParameteri`,
+  `glTexEnvi`, `glPixelStorei`
+
+Plus SDL's `SDL_GL_SetAttribute` and `SDL_GL_SwapBuffers`, both in `nebu/video/video_system.c`. Worth noting for
+what is absent: no `glDepthFunc` (the test is always "less"), no `glAlphaFunc`, no `glScissor`, no `glLineWidth`,
+no `glDrawArrays`, no display lists.
+
+### M1: measured before the renderer is written
+
+- [ ] A null `softgl`: every call accepted, nothing drawn, but vertices, triangles and screen area counted per
+      state combination
+- [ ] The timedemo on the PC through the null layer: triangles and pixels per frame by state, the busiest frames
+- [ ] The `funkey` build with the null layer, run headless on the console: milliseconds per frame for the game's
+      logic, and for the sound (mixer and music decoder) on its own
+- [ ] The frame budget above redone with measured numbers. Decision: which speed to aim for, and which effects
+      need a cheaper form
+
+### M2: a picture, on the PC first
+
+- [ ] `softgl` complete in portable C: state, matrices, lighting, immediate mode and arrays, clipping, the generic
+      span function, textures, lines and points
+- [ ] The 240×240 view: viewport table and projection patched
+- [ ] `host-soft` screenshots of the timedemo compared with `host-gl` at the same ticks; the differences listed and
+      explained
+- [ ] Menus and HUD looked at in 240×240 screenshots; the list of what has to be re-laid out
+- [ ] Instructions per frame under QEMU
+
+### M3: on the console
+
+- [ ] `src/funkey`: display with a pan per picture, buttons, sound on the right channel, power-off, logs
+- [ ] `libfkm.a`, static libraries, `check-elf.sh` passing
+- [ ] Launcher, desktop file, OPK with icons and licences; run in the VM, then on the console
+- [ ] Pictures a second and frame times from the timedemo on the console
+- [ ] My first play test: feel, controls, sound
+
+### M4: speed
+
+Each item measured before and after, in rough order of expected value:
+
+1. Specialised span functions for the state combinations M1 found, NEON segments.
+2. Levels of detail picked for a 240-pixel screen (the 1,245-triangle cycle is never worth it here), low detail for
+   shadows.
+3. Opaque-texture detection, the sky as part of the clear, mip level per triangle.
+4. Cheaper forms of the effects other ports had to drop (spires, shockwaves, exploding model, recognizer outline),
+   only where M1 shows they cost too much.
+5. The trail buffers built once and reused instead of allocated every frame; upstream's unchecked 1,000-vertex
+   trail buffer given a bound.
+6. Sound: fixed-point or NEON mixing if M1 shows the float mixer matters.
+7. Profile-guided optimisation; OVERCLOCK measured.
+
+### M5: fit for the screen, and polish
+
+- [ ] Menus re-laid out and trimmed; HUD sizes for 240 pixels; default arena size chosen by play
+- [ ] Two players: the two-view layout at 240×240, both players' buttons, the HUD in each view, its speed measured
+      (the scene is drawn twice into half the pixels each)
+- [ ] Controls as settled; the FunKey menu; power-off and Instant Play
+- [ ] Stretch: the buttons rebound from the game's menu
+- [ ] Final icons
+- [ ] README written from the baseline's skeleton, with its "How it's made" section; `docs/` write-ups
+- [ ] Kit and release scripts; tester notes in `docs-private/`
+
+### M6: release
+
+- [ ] The GitHub repository, created by me, and the upload
+- [ ] Tag, draft release with the release file, the link for my approval; badges after it is published
+
+## Memory budget
+
+The console has about 45 MB free *(console)*. This game needs little *(estimate)*: textures under 1 MB in 16-bit
+formats with their mipmaps, the three effects 0.9 MB decoded, the music 0.6 MB plus the decoder's samples, colour
+and depth buffers 230 KB, Lua and the models well under 1 MB. Under 8 MB in all; memory is not a risk here.
+
+## Risks
+
+1. **Speed of small triangles and blended pixels** on one in-order core. M1 counts them before any renderer exists.
+2. **Sound cost**, unmeasured: a float mixer with per-sample resampling and a tracker decoder on the same core as
+   the renderer.
+3. **Readability at 240 pixels:** fonts drawn at a quarter of their designed size, a 2D map a third of the screen.
+4. **Picture differences from real OpenGL** that matter in play: depth precision at 16 bits over a 720-unit arena,
+   polygon offset on the trails, nearest filtering on the floor.
+5. **Upstream's age:** 2003 C with known out-of-bounds risks (the trail buffers) and assumptions about `long`.
+6. **The name and look** come from a film. Upstream and every distribution have used the name since 1999; the port
+   keeps the game's name and uses only the game's own art for its icons.
+
+## Questions answered (2026-11-22)
+
+1. Version: 0.70.
+2. Upstream: a pinned tarball plus a patch series.
+3. Players: one, or two in split screen sharing the console (player 1 on the D-pad and L, player 2 on the four
+   right-hand buttons and R).
+4. Controls: as in the table above; rebinding them from the game's menu is a stretch goal.
+5. Speed: 60 pictures a second if it can be held, otherwise 30.

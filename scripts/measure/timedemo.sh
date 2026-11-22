@@ -1,0 +1,65 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run GLtron's built-in timedemo (one round of four computer players, fixed time steps, a fixed seed) and report its
+# frame count, its time and its state hash; optionally keep screenshots.
+#
+# usage: scripts/measure/timedemo.sh [-t target] [-s WxH] [-f frames] [-n every] [-o outdir]
+#   -t target   the build to run (default: host-gl; see scripts/build.sh)
+#   -s WxH      window size (default: 240x240)
+#   -f frames   stop after this many frames (default: the whole round)
+#   -n every    keep a screenshot of every n-th frame, as outdir/shot-NNNN.png (NNNN: the frame's number)
+#   -o outdir   where the log and the screenshots go (default: $GFK_WORK/run/timedemo-<target>; emptied first)
+#
+# The state hash covers every cycle's position, direction and speed at every frame: two builds that play the same
+# game print the same hash, whatever they draw with. The time only means something without -n.
+#
+# Each run gets a home folder of its own inside outdir, so settings saved by one run never reach the next. The game
+# runs under Xvfb (xvfb-run) with SDL's dummy sound driver unless SDL_AUDIODRIVER says otherwise.
+set -euo pipefail
+source "$(dirname "$0")/../env.sh"
+
+target="host-gl"; size="240x240"; frames=""; every=""; out=""
+while getopts "t:s:f:n:o:" opt; do
+    case "$opt" in
+        t) target="$OPTARG" ;;
+        s) size="$OPTARG" ;;
+        f) frames="$OPTARG" ;;
+        n) every="$OPTARG" ;;
+        o) out="$OPTARG" ;;
+        *) sed -n '2,/^set -euo/p' "$0" | sed '$d' >&2; exit 1 ;;
+    esac
+done
+out="${out:-$GFK_WORK/run/timedemo-$target}"
+bin="$GFK_WORK/build-$target/gltron"
+[ -x "$bin" ] || { echo "timedemo: no $bin: scripts/build.sh $target" >&2; exit 1; }
+[[ "$size" =~ ^[0-9]+x[0-9]+$ ]] || { echo "timedemo: -s takes WIDTHxHEIGHT" >&2; exit 1; }
+
+rm -rf "$out"
+mkdir -p "$out/home"
+# The settings file the game reads at start: just enough to pass its checks and set the window.
+cat > "$out/home/.gltronrc" <<EOF
+settings.version = 0.7
+settings.width = ${size%x*}
+settings.height = ${size#*x}
+settings.windowMode = 1
+save_completed = 1
+EOF
+
+status=0
+env HOME="$out/home" SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-dummy}" GLTRON_TIMEDEMO=1 \
+    ${frames:+GLTRON_TIMEDEMO_FRAMES="$frames"} ${every:+GLTRON_TIMEDEMO_SHOTS="$every"} \
+    timeout 300 xvfb-run -a -s "-screen 0 1280x1024x24" "$bin" > "$out/log.txt" 2>&1 || status=$?
+
+if [ -n "$every" ]; then
+    # The game numbers its screenshots 1, 2, 3...: the k-th is frame k * every.
+    k=1
+    while [ -f "$out/home/gltron-0.70-$k.png" ]; do
+        mv "$out/home/gltron-0.70-$k.png" "$out/$(printf 'shot-%04d.png' $(( k * every )))"
+        k=$(( k + 1 ))
+    done
+fi
+
+if ! grep '^timedemo:' "$out/log.txt"; then
+    echo "timedemo: the run printed no result (exit status $status); see $out/log.txt" >&2
+    exit 1
+fi

@@ -1,0 +1,20 @@
+# Nothing of the upstream work tree or the builds lives here: they are in $GFK_WORK (scripts/env.sh), on a Linux
+# filesystem. What a build or a test leaves next to the repository:
+/out/
+*.opk
+
+# Internal notes for testers and test results: kept on this computer, never committed
+/docs-private/
+
+# Logs, screen dumps and results brought back from the console or the test VM
+/testing/
+
+# Editor and OS leftovers
+__pycache__/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Session folders of the Claude desktop app
+/.claude/
