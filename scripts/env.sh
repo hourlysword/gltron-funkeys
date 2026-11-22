@@ -47,3 +47,16 @@ if [ -z "${GFK_FUNKEY_GCC:-}" ]; then
 fi
 GFK_FUNKEY_SYSROOT="$GFK_FUNKEY_SDK/arm-funkey-linux-musleabihf/sysroot"
 GFK_FUNKEY_BIN="$GFK_FUNKEY_SDK/bin/arm-funkey-linux-musleabihf"
+# Correct maths functions, linked into every FunKey program in place of the console's (FunKey-OS builds its C library
+# with -Ofast and floor, round and others are wrong there). Built by scripts/funkey/build-libm.sh.
+GFK_FUNKEY_LIBM="${GFK_FUNKEY_LIBM:-$GFK_WORK/funkey/libfkm/libfkm.a}"
+
+# QEMU's user-mode emulator, to run FunKey programs on this PC with the SDK's libraries: the one built with plugin
+# support in the shared tools when it is there, otherwise the system's.
+if [ -z "${GFK_QEMU_ARM:-}" ]; then
+    if [ -x "$GFK_SHARED/tools/qemu-10.0.3/build/qemu-arm" ]; then
+        GFK_QEMU_ARM="$GFK_SHARED/tools/qemu-10.0.3/build/qemu-arm"
+    else
+        GFK_QEMU_ARM="qemu-arm"
+    fi
+fi

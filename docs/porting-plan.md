@@ -1,7 +1,11 @@
 # Porting plan
 
-Status: plan drafted and its questions answered 2026-11-22 (see the end). M0 done the same day: upstream fetched and
-pinned, built for the PC on real OpenGL, the timedemo running and repeatable, the OpenGL calls listed. Next: M1.
+Status: plan drafted and its questions answered 2026-11-22 (see the end). M0 and M1 done the same day. M0: upstream
+fetched and pinned, built for the PC on real OpenGL, the timedemo running and repeatable, the OpenGL calls listed. M1
+(docs/m1-measured.md): the front half of `softgl` written, counting what the game draws; the FunKey build running on
+the console and playing the same game as the PC; logic 0.8 ms, sound 0.6 ms and geometry 7.2 ms a frame measured
+there at 1008 MHz, rasterising estimated at 14 ms. 30 pictures a second is within reach, 60 needs the worst frames
+halved. Next: M2.
 
 Numbers are marked *(upstream)* when they come from GLtron's source or its packagers, *(console)* when measured on a
 FunKey S in my other FunKey S projects, and *(estimate)* when they are guesses that a milestone below replaces with
@@ -31,7 +35,7 @@ before the renderer is written.
 | Platform layer | SDL video, input and sound are already behind `nebu/`. The two calls that need a GPU context, `SDL_SetVideoMode(..., SDL_OPENGL)` and `SDL_GL_SwapBuffers`, sit in one file, `nebu/video/video_system.c` |
 | Timing | Wall-clock time, physics in slices of at most 20 ms, the computer players once per slice. No frame limiter, so the frame rate is free |
 | A built-in benchmark | A deterministic timedemo: fixed 20 ms steps, a fixed seed, four computer players. Its menu entry is commented out but the code is there (`src/game/timedemo.c`) |
-| Models | Lightcycle at three levels of detail: 126, about 490 and about 1,245 triangles; recognizer 292 triangles. OBJ files, no texture coordinates |
+| Models | Lightcycle at three levels of detail: 126, 431 and 1,189 triangles; recognizer 292 triangles. OBJ files, no texture coordinates, no vertices shared between triangles |
 | Textures | Nothing larger than 256×256. Floor, trail and impact are 64×64, the walls 256×64, the four font pages 256×256, and the default skybox faces are 4×4 (flat colours) |
 
 What the game asks of OpenGL, from reading the 0.70 drawing code:
@@ -87,6 +91,10 @@ else. A call the game makes that the layer lacks fails at link time, which keeps
 * **Left out:** stencil (its menu option goes), smooth lines (ignored), trilinear filtering.
 
 ## Expected cost on the console
+
+These were the estimates before anything was measured. M1 replaced them: see [m1-measured.md](m1-measured.md). The
+logic and the sound came out smaller than guessed here, the geometry larger (7.2 ms a frame: the estimate below had
+the wrong triangle counts and far too few vertices), and the pixels about as guessed.
 
 Unit costs measured on the console at 1296 MHz with one of those rasterisers *(console)*: flat fill 21 million
 pixels a second, texture times vertex colour 8.1, alpha blend 4.7; about 1.1 µs to set up a triangle and 0.5 µs per
@@ -285,15 +293,28 @@ Plus SDL's `SDL_GL_SetAttribute` and `SDL_GL_SwapBuffers`, both in `nebu/video/v
 what is absent: no `glDepthFunc` (the test is always "less"), no `glAlphaFunc`, no `glScissor`, no `glLineWidth`,
 no `glDrawArrays`, no display lists.
 
-### M1: measured before the renderer is written
+### M1: measured before the renderer is written (done 2026-11-22, **GO**: [m1-measured.md](m1-measured.md))
 
-- [ ] A null `softgl`: every call accepted, nothing drawn, but vertices, triangles and screen area counted per
-      state combination
-- [ ] The timedemo on the PC through the null layer: triangles and pixels per frame by state, the busiest frames
-- [ ] The `funkey` build with the null layer, run headless on the console: milliseconds per frame for the game's
-      logic, and for the sound (mixer and music decoder) on its own
-- [ ] The frame budget above redone with measured numbers. Decision: which speed to aim for, and which effects
-      need a cheaper form
+- [x] `src/softgl`, front half: the 72 functions with OpenGL's semantics for state, matrices, immediate mode,
+      vertex arrays, clipping, culling and the viewport; lighting, fog and textures stored for M2; a back-end
+      interface, and a back end that counts instead of drawing (`SOFTGL_STATS`, `scripts/measure/gl-stats.py`).
+      131 unit checks, on the PC and under QEMU. `src/funkey/video_system.c` opens a plain SDL surface in place of
+      upstream's OpenGL window. `host-soft` plays the same game as `host-gl` (the same state hashes)
+- [x] Patch 0006: the view fills the screen at any size and shape. The timedemo patch grew options for the camera,
+      the arena, real-time pacing and logic-only runs, and prints CPU times
+- [x] The counts, in play at 240x240: 11,750 vertices and 730 drawn triangles a frame on average, 133,000 pixels
+      (2.3 times the screen); the sky and the floor are most of the pixels, the cycles most of the vertices; crashes
+      are the busiest frames
+- [x] The `funkey` build (`cmake/funkey.cmake`, `scripts/build.sh funkey`, `scripts/funkey/`): GCC 14, the SDK's
+      sysroot, static but for SDL 1.2 and the C library, correct maths linked whole; 1.1 MB of code. On the console
+      (`scripts/device/`) at 1008 MHz: logic 0.78 ms a frame, music and engine sounds 0.64 ms per 20 ms, the front
+      end of `softgl` 7.2 ms a frame as first written. The console plays the same game as the PC
+- [x] The frame added up: about 24 ms on average with nothing tuned (41 pictures a second), about 32 ms at the 95th
+      percentile. **Decision:** aim for 60, with 30 as the floor that already holds on average; the detail levels
+      for a 240-pixel screen, the sky and the crash effects are the first things to make cheaper (M4)
+- [ ] Open: under QEMU's user-mode emulation upstream's form of the demo plays differently from the PC and from the
+      console (the in-play form matches everywhere); comparisons under QEMU use the in-play form until it is
+      understood
 
 ### M2: a picture, on the PC first
 
@@ -353,8 +374,8 @@ and depth buffers 230 KB, Lua and the models well under 1 MB. Under 8 MB in all;
 ## Risks
 
 1. **Speed of small triangles and blended pixels** on one in-order core. M1 counts them before any renderer exists.
-2. **Sound cost**, unmeasured: a float mixer with per-sample resampling and a tracker decoder on the same core as
-   the renderer.
+2. **Sound cost:** measured in M1 at 0.64 ms per 20 ms with SDL's dummy device; the real device's conversion is
+   still to be added in M3.
 3. **Readability at 240 pixels:** fonts drawn at a quarter of their designed size, a 2D map a third of the screen.
 4. **Picture differences from real OpenGL** that matter in play: depth precision at 16 bits over a 720-unit arena,
    polygon offset on the trails, nearest filtering on the floor.

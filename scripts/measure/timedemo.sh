@@ -13,8 +13,9 @@
 # The state hash covers every cycle's position, direction and speed at every frame: two builds that play the same
 # game print the same hash, whatever they draw with. The time only means something without -n.
 #
-# Each run gets a home folder of its own inside outdir, so settings saved by one run never reach the next. The game
-# runs under Xvfb (xvfb-run) with SDL's dummy sound driver unless SDL_AUDIODRIVER says otherwise.
+# Each run gets a home folder of its own inside outdir, so settings saved by one run never reach the next. The PC
+# builds run under Xvfb (xvfb-run); the funkey build runs under QEMU's user-mode emulation ($GFK_QEMU_ARM) with the
+# SDK's libraries and SDL's dummy video driver. Sound goes to SDL's dummy driver unless SDL_AUDIODRIVER says otherwise.
 set -euo pipefail
 source "$(dirname "$0")/../env.sh"
 
@@ -34,10 +35,19 @@ bin="$GFK_WORK/build-$target/gltron"
 [ -x "$bin" ] || { echo "timedemo: no $bin: scripts/build.sh $target" >&2; exit 1; }
 [[ "$size" =~ ^[0-9]+x[0-9]+$ ]] || { echo "timedemo: -s takes WIDTHxHEIGHT" >&2; exit 1; }
 
+if [ "$target" = funkey ]; then
+    prefs="$out/home/gltron"    # the console build keeps its settings in a folder of its own (scripts/build.sh)
+    run=("$GFK_QEMU_ARM" -cpu cortex-a7 -L "$GFK_FUNKEY_SYSROOT" "$bin")
+    export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-dummy}"
+else
+    prefs="$out/home"
+    run=(xvfb-run -a -s "-screen 0 1280x1024x24" "$bin")
+fi
+
 rm -rf "$out"
-mkdir -p "$out/home"
+mkdir -p "$prefs"
 # The settings file the game reads at start: just enough to pass its checks and set the window.
-cat > "$out/home/.gltronrc" <<EOF
+cat > "$prefs/.gltronrc" <<EOF
 settings.version = 0.7
 settings.width = ${size%x*}
 settings.height = ${size#*x}
@@ -48,13 +58,13 @@ EOF
 status=0
 env HOME="$out/home" SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-dummy}" GLTRON_TIMEDEMO=1 \
     ${frames:+GLTRON_TIMEDEMO_FRAMES="$frames"} ${every:+GLTRON_TIMEDEMO_SHOTS="$every"} \
-    timeout 300 xvfb-run -a -s "-screen 0 1280x1024x24" "$bin" > "$out/log.txt" 2>&1 || status=$?
+    timeout "${GFK_TIMEOUT:-300}" "${run[@]}" > "$out/log.txt" 2>&1 || status=$?
 
 if [ -n "$every" ]; then
     # The game numbers its screenshots 1, 2, 3...: the k-th is frame k * every.
     k=1
-    while [ -f "$out/home/gltron-0.70-$k.png" ]; do
-        mv "$out/home/gltron-0.70-$k.png" "$out/$(printf 'shot-%04d.png' $(( k * every )))"
+    while [ -f "$prefs/gltron-0.70-$k.png" ]; do
+        mv "$prefs/gltron-0.70-$k.png" "$out/$(printf 'shot-%04d.png' $(( k * every )))"
         k=$(( k + 1 ))
     done
 fi

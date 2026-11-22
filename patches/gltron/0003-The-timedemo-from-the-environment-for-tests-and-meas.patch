@@ -11,13 +11,24 @@ GLTRON_TIMEDEMO_FRAMES=n stops it after n frames, and
 GLTRON_TIMEDEMO_SHOTS=n writes a PNG screenshot of every n-th frame to
 the snapshot folder, taken before the buffers are swapped.
 
-At the end the demo prints its frame count, its time and a hash of every
-cycle's position, direction and speed at every frame: the same game must
-give the same hash on every machine and with every renderer.
+GLTRON_TIMEDEMO_CAM=n and GLTRON_TIMEDEMO_GRID=n replace the demo's
+circling camera and its small arena, to measure what a round in play
+draws: the camera behind the cycle and an arena of 720 are the game's
+defaults.
+
+GLTRON_TIMEDEMO_PACE=1 runs the demo in real time, one frame every 20 ms,
+so that the sound is decoded and mixed at the rate it is in play, and
+GLTRON_TIMEDEMO_NODRAW=1 draws nothing, which leaves the game's logic. The
+cycles' engine sounds play as in a round in play.
+
+At the end the demo prints its frame count, its time, a hash of every
+cycle's position, direction and speed at every frame, and the CPU time
+used by the game's thread and by the program's other threads: the same
+game must give the same hash on every machine and with every renderer.
 ---
- scripts/main.lua    |  5 ++--
- src/game/timedemo.c | 56 ++++++++++++++++++++++++++++++++++++++++++++-
- 2 files changed, 58 insertions(+), 3 deletions(-)
+ scripts/main.lua    |   5 +-
+ src/game/timedemo.c | 117 ++++++++++++++++++++++++++++++++++++++++++--
+ 2 files changed, 116 insertions(+), 6 deletions(-)
 
 diff --git a/scripts/main.lua b/scripts/main.lua
 index f567e80..38c2558 100644
@@ -36,14 +47,17 @@ index f567e80..38c2558 100644
  	SystemMainLoop()
  	exit()
 diff --git a/src/game/timedemo.c b/src/game/timedemo.c
-index 38b9d05..f4e5adb 100644
+index 38b9d05..ba6c238 100644
 --- a/src/game/timedemo.c
 +++ b/src/game/timedemo.c
-@@ -1,8 +1,44 @@
+@@ -1,14 +1,71 @@
  #include "game/gltron.h"
  
++#include "SDL.h"
++
 +#include <stdio.h>
 +#include <stdlib.h>
++#include <time.h>
 +
  static int startTime = 0;
  static int frames = 0;
@@ -51,6 +65,18 @@ index 38b9d05..f4e5adb 100644
 +/* test hooks, set from the environment (see initTimedemo) */
 +static int frameLimit = 0; /* stop after this many frames */
 +static int shotEvery = 0; /* a PNG screenshot of every n-th frame */
++static int demoCam = CAM_CIRCLE; /* the camera every view uses */
++static int demoGrid = 200; /* the arena's size */
++static int paced = 0; /* one frame every 20 ms of real time */
++static int noDraw = 0; /* the game's logic only: nothing is drawn */
++static int startCpuThread, startCpuProcess; /* CPU time used so far, ms */
++
++static int cpuMs(clockid_t clock) {
++	struct timespec ts;
++	if(clock_gettime(clock, &ts) != 0)
++		return 0;
++	return (int) (ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
++}
 +static unsigned int stateHash = 0; /* every cycle's state at every frame */
 +
 +static void hashBytes(const void *data, int n) {
@@ -84,9 +110,25 @@ index 38b9d05..f4e5adb 100644
  void idleTimedemo(void) {
  	int t;
  	int i, j;
-@@ -64,6 +100,9 @@ void idleTimedemo(void) {
+ 
+ 	List *p, *l;
+ 
++	if(paced) {
++		int wait = startTime + frames * 20 - (int) SystemGetElapsedTime();
++		if(wait > 0)
++			SDL_Delay(wait);
++	}
++
+ 	Sound_idle();
+ 	
+ 	game2->time.current += 20;
+@@ -62,8 +119,12 @@ void idleTimedemo(void) {
+ 	doCameraMovement();
+ 	doRecognizerMovement();
  	scripting_RunGC();
- 	SystemPostRedisplay();
+-	SystemPostRedisplay();
++	if(!noDraw)
++		SystemPostRedisplay();
  	frames++;
 +	hashState();
 +	if(frameLimit && frames >= frameLimit)
@@ -94,36 +136,105 @@ index 38b9d05..f4e5adb 100644
  	game2->time.lastFrame += 20;
  }
  
-@@ -86,6 +125,18 @@ void initTimedemo(void) {
+@@ -86,6 +147,37 @@ void initTimedemo(void) {
  	int i = 0;
  
  	printf("-- initializing timedemo\n");
 +
 +	/* GLTRON_TIMEDEMO_FRAMES=n stops the demo after n frames (otherwise it
 +		 runs until the round is over); GLTRON_TIMEDEMO_SHOTS=n writes a PNG
-+		 screenshot of every n-th frame to the snapshot folder */
++		 screenshot of every n-th frame to the snapshot folder;
++		 GLTRON_TIMEDEMO_CAM=n picks the camera (0 circling, the demo's own;
++		 1 behind, the game's default; 2 cockpit) and GLTRON_TIMEDEMO_GRID=n
++		 the arena's size (200 is the demo's own; the game's default is 720):
++		 both are for measuring what a round in play draws;
++		 GLTRON_TIMEDEMO_PACE=1 runs the demo in real time, one frame every
++		 20 ms, so that sound is decoded and mixed at the rate it is in play;
++		 GLTRON_TIMEDEMO_NODRAW=1 draws nothing, leaving the game's logic */
 +	{
 +		const char *s;
 +		s = getenv("GLTRON_TIMEDEMO_FRAMES");
 +		frameLimit = s ? atoi(s) : 0;
 +		s = getenv("GLTRON_TIMEDEMO_SHOTS");
 +		shotEvery = s ? atoi(s) : 0;
++		s = getenv("GLTRON_TIMEDEMO_CAM");
++		demoCam = s ? atoi(s) : CAM_CIRCLE;
++		if(demoCam < CAM_CIRCLE || demoCam > CAM_COCKPIT)
++			demoCam = CAM_CIRCLE;
++		s = getenv("GLTRON_TIMEDEMO_GRID");
++		demoGrid = s && atoi(s) > 0 ? atoi(s) : 200;
++		s = getenv("GLTRON_TIMEDEMO_PACE");
++		paced = s ? atoi(s) : 0;
++		s = getenv("GLTRON_TIMEDEMO_NODRAW");
++		noDraw = s ? atoi(s) : 0;
 +	}
++	startCpuThread = cpuMs(CLOCK_THREAD_CPUTIME_ID);
++	startCpuProcess = cpuMs(CLOCK_PROCESS_CPUTIME_ID);
 +	stateHash = 2166136261u;
  	
  	frames = 0;
  	startTime = SystemGetElapsedTime();
-@@ -139,6 +190,9 @@ void exitTimedemo(void) {
+@@ -100,7 +192,7 @@ void initTimedemo(void) {
+ 	gSettingsCache.ai_level = 2;
+ 	gSettingsCache.show_ai_status = 0;
+ 	gSettingsCache.show_fps = 0;
+-	gSettingsCache.camType = CAM_CIRCLE;
++	gSettingsCache.camType = demoCam;
+ 	gSettingsCache.show_console = 0;
+ 	
+ 	saveRules.speed = getSettingf("speed");
+@@ -109,7 +201,7 @@ void initTimedemo(void) {
+ 
+   setSettingf("speed", 12);
+ 	setSettingi("erase_crashed", 1);
+-	setSettingi("grid_size", 200);
++	setSettingi("grid_size", demoGrid);
+ 		
+  	game2->mode = GAME_SINGLE;
+   initData();
+@@ -118,6 +210,11 @@ void initTimedemo(void) {
+ 	for(i = 0; i < game->players; i++) {
+ 		game->player[i].ai->active = AI_COMPUTER;
+ 		// set all camera phi values to 0
++		if(demoCam != CAM_CIRCLE) {
++			/* computer players get the circling camera; give them the chosen one */
++			initCamera(game->player[i].camera, game->player[i].data, demoCam);
++			continue;
++		}
+ 		game->player[i].camera->movement[CAM_PHI] = PI / 18;
+ 		game->player[i].camera->movement[CAM_CHI] = PI / 3;
+ 	}
+@@ -125,10 +222,13 @@ void initTimedemo(void) {
+   SystemHidePointer();
+   SystemWarpPointer(MOUSE_ORIG_X, MOUSE_ORIG_Y);
+   game2->time.offset = SystemGetElapsedTime() - game2->time.current;
++	/* the cycles' engines, as when a round in play starts */
++	Audio_EnableEngine();
+ }
+ 
+ void exitTimedemo(void) {
+ 	int dt = SystemGetElapsedTime() - startTime;
++	Audio_DisableEngine();
+ 	if(dt) {
+ 		displayMessage(TO_STDERR | TO_CONSOLE, 
+ 									 "timedemo FPS: %.2f\n", 
+@@ -139,6 +239,15 @@ void exitTimedemo(void) {
  		// displayMessage(TO_STDERR | TO_CONSOLE, "dt: %d, frames: %d\n", dt, frames);
  		// actually, this would be a good reason to abort with a fatal error
  	}
-+	/* the same game gives the same state on every machine and in every build */
-+	fprintf(stderr, "timedemo: %d frames in %d ms, state %08x\n",
-+					frames, dt, stateHash);
++	/* the same game gives the same state on every machine and in every build;
++		 the CPU time is the game's own thread, then every other thread of the
++		 program together (the sound mixer's) */
++	{
++		int cpuThread = cpuMs(CLOCK_THREAD_CPUTIME_ID) - startCpuThread;
++		int cpuOthers = cpuMs(CLOCK_PROCESS_CPUTIME_ID) - startCpuProcess - cpuThread;
++		fprintf(stderr, "timedemo: %d frames in %d ms, state %08x, cpu %d + %d ms\n",
++						frames, dt, stateHash, cpuThread, cpuOthers);
++	}
  
    setSettingf("speed", saveRules.speed);
  	setSettingi("eraseCrashed", saveRules.eraseCrashed);
-@@ -146,7 +200,7 @@ void exitTimedemo(void) {
+@@ -146,7 +255,7 @@ void exitTimedemo(void) {
  }
  
  Callbacks timedemoCallbacks = {

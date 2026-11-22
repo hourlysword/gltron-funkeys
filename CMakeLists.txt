@@ -14,6 +14,18 @@ endif()
 
 # Where the game looks for art/, data/, music/ and scripts/. Empty: next to the program (upstream's LOCAL_DATA).
 set(GLTRON_DATA_DIR "${GLTRON_SRC}" CACHE PATH "The folder holding the game's art, data, music and scripts")
+# Where the game keeps its settings file and its screenshots. A leading ~ is the home folder.
+set(GLTRON_PREF_DIR "~" CACHE STRING "The folder for the game's settings file and screenshots")
+
+# What draws the picture:
+#   gl    the system's OpenGL. The PC reference build (host-gl): upstream drawing as it always has.
+#   soft  src/softgl, our own OpenGL 1.x subset, on a plain SDL surface (src/funkey/video_system.c in place of
+#         upstream's nebu/video/video_system.c). No OpenGL library is linked.
+set(GFK_VIDEO "gl" CACHE STRING "What draws the picture: gl or soft")
+set_property(CACHE GFK_VIDEO PROPERTY STRINGS gl soft)
+if(NOT GFK_VIDEO MATCHES "^(gl|soft)$")
+    message(FATAL_ERROR "GFK_VIDEO is '${GFK_VIDEO}': gl or soft")
+endif()
 
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
@@ -36,6 +48,11 @@ set(NEBU_SOURCES
     scripting/scripting.c
     video/console.c video/pixels.c video/png_texture.c video/video_system.c)
 list(TRANSFORM NEBU_SOURCES PREPEND "${GLTRON_SRC}/nebu/")
+if(GFK_VIDEO STREQUAL "soft")
+    # The one upstream file that asks SDL for an OpenGL context: ours opens a plain surface.
+    list(REMOVE_ITEM NEBU_SOURCES "${GLTRON_SRC}/nebu/video/video_system.c")
+    list(APPEND NEBU_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/funkey/video_system.c")
+endif()
 
 set(GAME_SOURCES
     gltron.c
@@ -67,7 +84,7 @@ set_source_files_properties("${GLTRON_SRC}/nebu/scripting/scripting.c" PROPERTIE
 set_target_properties(gltron PROPERTIES C_STANDARD 90 C_EXTENSIONS ON CXX_STANDARD 98 CXX_EXTENSIONS ON)
 target_compile_options(gltron PRIVATE -Wall -Wno-unused-but-set-variable -Wno-unused-variable)
 target_compile_definitions(gltron PRIVATE
-    "SEPARATOR='/'" "VERSION=\"0.70\"" "PREF_DIR=\"~\"" "SNAP_DIR=\"~\"")
+    "SEPARATOR='/'" "VERSION=\"0.70\"" "PREF_DIR=\"${GLTRON_PREF_DIR}\"" "SNAP_DIR=\"${GLTRON_PREF_DIR}\"")
 if(GLTRON_DATA_DIR)
     target_compile_definitions(gltron PRIVATE "DATA_DIR=\"${GLTRON_DATA_DIR}\"")
 else()
@@ -77,19 +94,50 @@ target_link_libraries(gltron PRIVATE lua m)
 
 # ---- libraries --------------------------------------------------------------------------------------------------
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl)
-pkg_check_modules(PNG REQUIRED IMPORTED_TARGET libpng)
-pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
-target_link_libraries(gltron PRIVATE PkgConfig::SDL PkgConfig::PNG PkgConfig::ZLIB)
+if(CMAKE_CROSSCOMPILING)
+    # The FunKey S (cmake/funkey.cmake). SDL 1.2 is the console's own shared library, named by its file because
+    # find_library() only finds static libraries in this build; the flags are those of the SDK's sdl-config.
+    add_library(funkey_sdl SHARED IMPORTED)
+    set_target_properties(funkey_sdl PROPERTIES
+        IMPORTED_LOCATION "${CMAKE_SYSROOT}/usr/lib/libSDL-1.2.so.0"
+        IMPORTED_SONAME "libSDL-1.2.so.0"
+        INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_SYSROOT}/usr/include/SDL"
+        INTERFACE_COMPILE_DEFINITIONS "_GNU_SOURCE=1;_REENTRANT")
+    target_link_libraries(gltron PRIVATE funkey_sdl)
 
-# SDL_sound decodes the effects and the music; it ships no pkg-config file.
-find_library(SDL_SOUND_LIBRARY SDL_sound REQUIRED)
-find_path(SDL_SOUND_INCLUDE_DIR SDL_sound.h PATH_SUFFIXES SDL REQUIRED)
-target_include_directories(gltron PRIVATE "${SDL_SOUND_INCLUDE_DIR}")
-target_link_libraries(gltron PRIVATE "${SDL_SOUND_LIBRARY}")
+    # Everything else is linked statically from the SDK's sysroot. SDL_sound decodes the effects (WAV) and the music
+    # (MikMod); the SDK's build of it also has an Ogg Vorbis decoder, hence those three libraries.
+    find_path(SDL_SOUND_INCLUDE_DIR SDL_sound.h PATH_SUFFIXES SDL REQUIRED)
+    target_include_directories(gltron PRIVATE "${SDL_SOUND_INCLUDE_DIR}")
+    foreach(lib SDL_sound mikmod vorbisfile vorbis ogg png16 z)
+        find_library(FUNKEY_LIB_${lib} ${lib} REQUIRED)
+        target_link_libraries(gltron PRIVATE "${FUNKEY_LIB_${lib}}")
+    endforeach()
+    target_link_libraries(gltron PRIVATE pthread)
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl)
+    pkg_check_modules(PNG REQUIRED IMPORTED_TARGET libpng)
+    pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
+    target_link_libraries(gltron PRIVATE PkgConfig::SDL PkgConfig::PNG PkgConfig::ZLIB)
 
-# The picture: the system's OpenGL. This is the PC reference build (host-gl), upstream drawing as it always has.
-set(OpenGL_GL_PREFERENCE LEGACY)
-find_package(OpenGL REQUIRED)
-target_link_libraries(gltron PRIVATE OpenGL::GL)
+    # SDL_sound decodes the effects and the music; it ships no pkg-config file.
+    find_library(SDL_SOUND_LIBRARY SDL_sound REQUIRED)
+    find_path(SDL_SOUND_INCLUDE_DIR SDL_sound.h PATH_SUFFIXES SDL REQUIRED)
+    target_include_directories(gltron PRIVATE "${SDL_SOUND_INCLUDE_DIR}")
+    target_link_libraries(gltron PRIVATE "${SDL_SOUND_LIBRARY}")
+endif()
+
+# ---- the picture ------------------------------------------------------------------------------------------------
+
+if(GFK_VIDEO STREQUAL "soft")
+    # src/softgl builds the static library "softgl". Its include folder holds an SDL_opengl.h of its own, which the
+    # game's '#include "SDL_opengl.h"' must find before SDL's: hence BEFORE.
+    add_subdirectory(src/softgl)
+    target_include_directories(gltron BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/softgl/include")
+    target_link_libraries(gltron PRIVATE softgl)
+else()
+    set(OpenGL_GL_PREFERENCE LEGACY)
+    find_package(OpenGL REQUIRED)
+    target_link_libraries(gltron PRIVATE OpenGL::GL)
+endif()

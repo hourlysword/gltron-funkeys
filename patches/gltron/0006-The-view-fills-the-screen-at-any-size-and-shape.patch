@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Sun, 22 Nov 2026 15:06:40 -0500
+Subject: [PATCH] The view fills the screen at any size and shape
+
+initDisplay() laid the views out in units of "width / 32" as an integer
+and used that one unit for both directions, so only 4:3 screens with a
+width divisible by 32 were filled: at 240x240 the game drew a 224x168
+view in a corner. The unit is now a float, one per direction; screens
+that worked before get the same views as before.
+
+drawCam() gave doPerspective() the view's width divided by its height as
+integers, 1 for every view from square to almost twice as wide as high.
+It now gets the real ratio, so a view that is not square is no longer
+stretched. A square view is drawn as before.
+---
+ src/video/gamegraphics.c |  2 +-
+ src/video/video.c        | 13 +++++++------
+ 2 files changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/src/video/gamegraphics.c b/src/video/gamegraphics.c
+index 36fbcb8..5c052a2 100644
+--- a/src/video/gamegraphics.c
++++ b/src/video/gamegraphics.c
+@@ -328,7 +328,7 @@ void drawCam(Player *p, PlayerVisual* pV) {
+ 	
+   glMatrixMode(GL_PROJECTION);
+   glLoadIdentity();
+-  doPerspective(gSettingsCache.fov, d->vp_w / d->vp_h,
++  doPerspective(gSettingsCache.fov, (float) d->vp_w / (float) d->vp_h,
+                 gSettingsCache.znear, game2->rules.grid_size * 6.5f);
+ 
+   glMatrixMode(GL_MODELVIEW);
+diff --git a/src/video/video.c b/src/video/video.c
+index fa8b7e4..287b333 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -187,14 +187,15 @@ void resetVideoData(void) {
+ }
+ 
+ void initDisplay(Visual *d, int type, int p, int onScreen) {
+-  int field;
+-  field = gScreen->vp_w / 32;
++  /* the screen is 32 by 24 virtual units, whatever its size and shape */
++  float field_x = gScreen->vp_w / 32.0f;
++  float field_y = gScreen->vp_h / 24.0f;
+   d->h = gScreen->h;
+   d->w = gScreen->w;
+-  d->vp_x = gScreen->vp_x + vp_x[type][p] * field;
+-  d->vp_y = gScreen->vp_y + vp_y[type][p] * field;
+-  d->vp_w = vp_w[type][p] * field;
+-  d->vp_h = vp_h[type][p] * field;
++  d->vp_x = gScreen->vp_x + (int)(vp_x[type][p] * field_x);
++  d->vp_y = gScreen->vp_y + (int)(vp_y[type][p] * field_y);
++  d->vp_w = (int)(vp_w[type][p] * field_x);
++  d->vp_h = (int)(vp_h[type][p] * field_y);
+   d->onScreen = onScreen;
+ }  
+ 
