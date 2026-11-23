@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Stand-in for FunKey-OS's keymap in the test VM, which loads key mappings into the button daemon: logged into
+# /tmp/funkey-os.log only.
+#
+# usage: keymap <anything>
+#
+# Adapted from my other FunKey S projects.
+echo "$(cut -d' ' -f1 /proc/uptime) keymap $*" >> /tmp/funkey-os.log

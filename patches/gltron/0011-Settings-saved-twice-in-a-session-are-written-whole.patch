@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Sun, 22 Nov 2026 20:19:13 -0500
+Subject: [PATCH] Settings saved twice in a session are written whole
+
+save.lua marks every table it writes (__visited__), so that a table
+reached twice is written once, and never took the marks off again. The
+second save of a session therefore wrote each table as its name alone
+("settings.keys = keys"), and the next start had lost every key binding.
+The marks are taken off after each save.
+---
+ scripts/save.lua | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/scripts/save.lua b/scripts/save.lua
+index 2b10a23..43f9239 100644
+--- a/scripts/save.lua
++++ b/scripts/save.lua
+@@ -28,6 +28,16 @@ function savevar (n,v)
+  write("\n")
+ end
+ 
++-- the marks savevar leaves on the tables it has written: left in place,
++-- they would make the next save write each table as its name alone
++function unmark (n,v)
++ if type(v) == "table" and v.__visited__ ~= nil then
++   v.__visited__ = nil
++   foreach(v,unmark)
++ end
++end
++
+ function save ()
+   foreach(settings,savevar)
++  foreach(settings,unmark)
+ end

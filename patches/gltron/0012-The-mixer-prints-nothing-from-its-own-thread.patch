@@ -1,0 +1,176 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Sun, 22 Nov 2026 20:19:14 -0500
+Subject: [PATCH] The mixer prints nothing from its own thread
+
+The mixer runs in the sound device's thread, and printed from there:
+doppler shifts it clamped, samples it clipped, the end of a sample, the
+music's buffer busy or empty. A print can wait for stdio's lock or for a
+slow log file while the device runs dry. These are counted now
+(Sound::mixerNotes), and Audio_TakeMixerNotes() hands the counts to
+whoever logs them, from another thread.
+---
+ nebu/audio/SoundSystem.cpp            |  2 ++
+ nebu/audio/Source3D.cpp               |  9 +++++----
+ nebu/audio/SourceCopy.cpp             |  2 +-
+ nebu/audio/SourceMusic.cpp            |  9 ++++-----
+ nebu/include/audio/nebu_SoundSystem.h | 10 ++++++++++
+ src/audio/sound_glue.cpp              | 12 ++++++++++++
+ src/include/audio/sound_glue.h        |  5 +++++
+ 7 files changed, 39 insertions(+), 10 deletions(-)
+
+diff --git a/nebu/audio/SoundSystem.cpp b/nebu/audio/SoundSystem.cpp
+index e57bb91..3ded100 100644
+--- a/nebu/audio/SoundSystem.cpp
++++ b/nebu/audio/SoundSystem.cpp
+@@ -3,6 +3,8 @@
+ #include <string.h>
+ 
+ namespace Sound {
++  MixerNotes mixerNotes;
++
+   System::System(SDL_AudioSpec *spec) { 
+     _spec = spec;
+     _sources.next = NULL; 
+diff --git a/nebu/audio/Source3D.cpp b/nebu/audio/Source3D.cpp
+index 715840e..65238ab 100644
+--- a/nebu/audio/Source3D.cpp
++++ b/nebu/audio/Source3D.cpp
+@@ -51,10 +51,10 @@ int fxShift(float shift, Uint8 *target, Uint8 *source, int len) {
+ #define MIN_SINT16 (- (1 << 15) )
+       if(result > MAX_SINT16) {
+ 	result = MAX_SINT16;
+-	fprintf(stderr, "overflow\n");
++	Sound::mixerNotes.clipped++; /* (counted: this is the mixer's thread) */
+       } else if(result < MIN_SINT16) {
+ 	result = MIN_SINT16;
+-	fprintf(stderr, "underflow\n");
++	Sound::mixerNotes.clipped++;
+       }
+ 
+       *( (Sint16*) target + j + 2 * i ) = (Sint16) result;
+@@ -145,12 +145,13 @@ namespace Sound {
+     fShift = 
+       (USOUND + ( vListenerVelocity * vTarget ) / vTarget.Length() ) / 
+       (USOUND + ( vSourceVelocity * vTarget ) / vTarget.Length() );
++		/* (counted, not printed: this runs in the mixer's thread) */
+ 		if(fShift < 0.5) {
+-			printf("clamping fShift from %.2f to 0.5\n", fShift);
++			mixerNotes.clamped++;
+ 			fShift = 0.5f;
+ 		}
+ 		if(fShift > 1.5) {
+-			printf("clamping fShift from %.2f to 1.5\n", fShift);
++			mixerNotes.clamped++;
+ 			fShift = 1.5f;
+ 		}
+ 
+diff --git a/nebu/audio/SourceCopy.cpp b/nebu/audio/SourceCopy.cpp
+index 15c7ca1..71c2e2e 100644
+--- a/nebu/audio/SourceCopy.cpp
++++ b/nebu/audio/SourceCopy.cpp
+@@ -21,7 +21,7 @@ namespace Sound {
+ 		   volume);
+       len -= buffersize - _position;
+ 
+-      printf("end of sample reached!\n");
++      // printf("end of sample reached!\n"); (not in the mixer's thread)
+       if(_loop) {
+ 	if(_loop != 255) 
+ 	  _loop--;
+diff --git a/nebu/audio/SourceMusic.cpp b/nebu/audio/SourceMusic.cpp
+index c728a41..84583b1 100644
+--- a/nebu/audio/SourceMusic.cpp
++++ b/nebu/audio/SourceMusic.cpp
+@@ -90,9 +90,11 @@ namespace Sound {
+ 
+   int SourceMusic::Mix(Uint8 *data, int len) {
+     if(_sample == NULL) return 0;
++		/* (what goes wrong here is counted, not printed: this is the mixer's
++			 thread) */
+ #ifndef macintosh
+ 		if( SDL_SemTryWait(_sem) ) {
+-			fprintf(stderr, "semaphore locked, skipping mix\n");
++			mixerNotes.skipped++;
+ 			return 0;
+ 		}
+ #endif
+@@ -109,9 +111,6 @@ namespace Sound {
+ 				_read = (_read + len) % _buffersize;
+ 			} else {
+ 				// wrap around in buffer
+-				fprintf(stderr, "wrap around in buffer (%d, %d, %d)\n", 
+-								len, _read, _buffersize);
+-				
+ 				SDL_MixAudio(data, _buffer + _read, _buffersize - _read, volume);
+ 				len -= _buffersize - _read;
+ 				SDL_MixAudio(data + _buffersize - _read, _buffer, len, volume);
+@@ -119,7 +118,7 @@ namespace Sound {
+ 			}
+ 		} else {
+ 			// buffer under-run
+-			fprintf(stderr, "buffer underrun!\n");
++			mixerNotes.underruns++;
+ 			// don't do anything
+ 		}
+ 
+diff --git a/nebu/include/audio/nebu_SoundSystem.h b/nebu/include/audio/nebu_SoundSystem.h
+index edbd0ec..a676be7 100644
+--- a/nebu/include/audio/nebu_SoundSystem.h
++++ b/nebu/include/audio/nebu_SoundSystem.h
+@@ -26,6 +26,16 @@ namespace Sound {
+ 
+   enum { eUninitialized, eInitialized };
+ 
++  /* What the mixer met in its own thread, counted there: that thread must
++     not wait on stdio's lock, so it prints nothing. */
++  struct MixerNotes {
++    int clamped; /* doppler shifts clamped to 0.5 .. 1.5 */
++    int clipped; /* samples clipped to 16 bits */
++    int underruns; /* the music's buffer ran empty */
++    int skipped; /* the music was busy being reloaded */
++  };
++  extern MixerNotes mixerNotes;
++
+   class System {
+   public:
+ 
+diff --git a/src/audio/sound_glue.cpp b/src/audio/sound_glue.cpp
+index 5b49860..814f086 100644
+--- a/src/audio/sound_glue.cpp
++++ b/src/audio/sound_glue.cpp
+@@ -188,6 +188,18 @@ extern "C" {
+     sound->SetMixFX(gSettingsCache.playEffects);
+   }
+ 
++  void Audio_TakeMixerNotes(int *clamped, int *clipped, int *underruns,
++														int *skipped) {
++		/* counted in the mixer's thread, read and reset here: a count or two
++			 may go astray, which doesn't matter for a log */
++		Sound::MixerNotes notes = Sound::mixerNotes;
++		Sound::mixerNotes = Sound::MixerNotes();
++		*clamped = notes.clamped;
++		*clipped = notes.clipped;
++		*underruns = notes.underruns;
++		*skipped = notes.skipped;
++  }
++
+   void Audio_Start(void) {
+     SDL_PauseAudio(0);
+   }
+diff --git a/src/include/audio/sound_glue.h b/src/include/audio/sound_glue.h
+index bfd5b38..fd18323 100644
+--- a/src/include/audio/sound_glue.h
++++ b/src/include/audio/sound_glue.h
+@@ -24,6 +24,11 @@ void Audio_SetFxVolume(float volume);
+ 
+ void Audio_StartEngine(int player);
+ void Audio_StopEngine(int player);
++
++/* What the mixer met in its thread since the last call (doppler shifts
++   clamped, samples clipped, the music's buffer empty, the music busy) */
++void Audio_TakeMixerNotes(int *clamped, int *clipped, int *underruns,
++                          int *skipped);
+ #ifdef __cplusplus
+ }
+ #endif

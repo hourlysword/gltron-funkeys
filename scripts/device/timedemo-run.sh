@@ -23,6 +23,8 @@ rm -rf "$out"
 mkdir -p "$out"
 cd "$here" || exit 1
 old=$(./cpuclock)
+# The speaker's amplifier (a GPIO, FunKey-OS's audio_amp): the game switches it on at start; it is put back as it was.
+amp=$(cat /sys/class/gpio/gpio166/value 2> /dev/null)
 [ "$mhz" -gt 0 ] && ./cpuclock "$mhz" > /dev/null
 { date; uname -a; echo "clock $(./cpuclock) MHz (was $old)"; cat /proc/meminfo; ps; } > "$out/before.txt" 2>&1
 echo "label $label, clock $(./cpuclock) MHz (was $old)" > "$out/result.txt"
@@ -61,6 +63,7 @@ EOF
     echo "$name (sound $sound; $vars): exit $status; $(grep '^timedemo:' "$out/$name.log" || echo 'no result')" >> "$out/result.txt"
 done
 ./cpuclock "$old" > /dev/null
+[ "$amp" = 1 ] || audio_amp off > /dev/null 2>&1
 echo "clock back to $(./cpuclock) MHz" >> "$out/result.txt"
 rm -rf /tmp/gltron-dev-home
 cat "$out/result.txt"

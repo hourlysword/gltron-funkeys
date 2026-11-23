@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Stand-in for FunKey-OS's instant_play in the test VM. "save <program> [args...]" logs the command line (quoted as
+# the real one quotes it, with its working directory) into /tmp/funkey-os.log and saves it in /mnt/instant_play, as
+# the real one does to run it at the next boot, then runs `powerdown now` in its place. Anything else is logged.
+# GLtron does not use Instant Play yet: a call shows up in the log.
+#
+# usage: instant_play save <program> [args...] | <anything>
+#
+# Adapted from my other FunKey S projects.
+log=/tmp/funkey-os.log
+up() { cut -d' ' -f1 /proc/uptime; }
+case "$1" in
+	save)
+		shift
+		line=""
+		for arg in "$@"; do
+			line="$line'$(printf '%s' "$arg" | sed "s/'/'\\\\''/g")' "
+		done
+		echo "$(up) instant_play save $line(PID $$, working directory $(pwd))" >> "$log"
+		echo "$line" > /mnt/instant_play
+		exec powerdown now
+		;;
+	*)
+		echo "$(up) instant_play $*" >> "$log"
+		;;
+esac

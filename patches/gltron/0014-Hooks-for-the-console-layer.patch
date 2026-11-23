@@ -1,0 +1,291 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Sun, 22 Nov 2026 20:19:14 -0500
+Subject: [PATCH] Hooks for the console layer
+
+Compiled only with FUNKEY_LAYER, which the port's builds with its console
+layer (src/funkey there) define; without it nothing changes.
+
+- Start and settings: funkey_start() first in main(), before any thread
+  exists. The console's default settings are run after upstream's each
+  time those are loaded (loadDefaults() replaces three copies of the two
+  runScript() calls), and what the console needs whatever the settings
+  file says is set after it is read.
+- Buttons: every key goes through funkey_key(), which gives the screen in
+  front the keys it understands. On the console: no joysticks, no mouse
+  pointer, and the camera key skips the mouse camera.
+- Sound: the layer's last stage goes around the mixer's callback, and is
+  told what the device took.
+- Ways out: the main loop calls funkey_loop() every turn, where a stop or
+  power-off signal ends the game; a closed window and a test script's end
+  write the settings first, as every way out does.
+---
+ nebu/base/system.c        | 12 ++++++++++++
+ nebu/input/input_system.c | 18 ++++++++++++++++++
+ src/audio/sound_glue.cpp  | 10 ++++++++++
+ src/game/camera.c         |  7 +++++++
+ src/game/init.c           | 25 +++++++++++++++++++------
+ src/game/init_sdl.c       |  7 +++++++
+ src/gltron.c              |  7 +++++++
+ 7 files changed, 80 insertions(+), 6 deletions(-)
+
+diff --git a/nebu/base/system.c b/nebu/base/system.c
+index 3926511..6bbf35c 100644
+--- a/nebu/base/system.c
++++ b/nebu/base/system.c
+@@ -5,6 +5,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef FUNKEY_LAYER
++#include "funkey.h"
++#endif
+ 
+ Callbacks *current = 0;
+ static int return_code = -1;
+@@ -139,6 +142,9 @@ static void scriptStep(void) {
+       scriptSend(SDL_KEYUP, key);
+       break;
+     case SCRIPT_QUIT:
++#ifdef FUNKEY_LAYER
++      funkey_quit("the script's end"); /* the settings written, as at every way out */
++#endif
+       SystemExit();
+       exit(0);
+     }
+@@ -151,6 +157,9 @@ int SystemMainLoop() {
+   
+ 	return_code = -1;
+   while(return_code == -1) {
++#ifdef FUNKEY_LAYER
++    funkey_loop(); /* a stop or power-off signal ends the game from here */
++#endif
+     scriptStep();
+     while(SDL_PollEvent(&event) && current) {
+ 			switch(event.type) {
+@@ -165,6 +174,9 @@ int SystemMainLoop() {
+ 				SystemHandleInput(&event);
+ 				break;
+ 			case SDL_QUIT:
++#ifdef FUNKEY_LAYER
++				funkey_quit("the window closed");
++#endif
+ 				SystemExit();
+ 				break;
+ 			default:
+diff --git a/nebu/input/input_system.c b/nebu/input/input_system.c
+index 5b934e2..40b1427 100644
+--- a/nebu/input/input_system.c
++++ b/nebu/input/input_system.c
+@@ -5,6 +5,9 @@
+ 
+ #include "SDL.h"
+ #include <stdlib.h>
++#ifdef FUNKEY_LAYER
++#include "funkey.h"
++#endif
+ 
+ static float joystick_threshold = 0;
+ 
+@@ -17,6 +20,10 @@ void SystemUngrabInput() {
+ }
+ 
+ void SystemWarpPointer(int x, int y) {
++#ifdef FUNKEY_LAYER
++  if(funkey_console())
++    return; /* no mouse on the console */
++#endif
+   SDL_WarpMouse(x, y);
+ }
+ 
+@@ -25,6 +32,10 @@ void SystemHidePointer() {
+ }
+ 
+ void SystemUnhidePointer() {
++#ifdef FUNKEY_LAYER
++  if(funkey_console())
++    return; /* no mouse on the console: no pointer either */
++#endif
+   SDL_ShowCursor(SDL_ENABLE);
+ }
+ 
+@@ -64,6 +75,13 @@ void SystemHandleInput(SDL_Event *event) {
+ 	switch(event->type) {
+ 	case SDL_KEYDOWN:
+ 	case SDL_KEYUP:
++#ifdef FUNKEY_LAYER
++		/* the FunKey's buttons, as the screen in front understands them */
++		event->key.keysym.sym = (SDLKey) funkey_key(event->key.keysym.sym,
++																								event->type == SDL_KEYDOWN);
++		if(event->key.keysym.sym == SDLK_UNKNOWN)
++			break;
++#endif
+ 		if(event->type == SDL_KEYDOWN) {
+ 			state = SYSTEM_KEYSTATE_DOWN;
+ 		} else {
+diff --git a/src/audio/sound_glue.cpp b/src/audio/sound_glue.cpp
+index 88769d4..034f00a 100644
+--- a/src/audio/sound_glue.cpp
++++ b/src/audio/sound_glue.cpp
+@@ -8,6 +8,9 @@ extern "C" {
+ 
+ #include "SDL.h"
+ #include "SDL_sound.h"
++#ifdef FUNKEY_LAYER
++#include "funkey.h"
++#endif
+ 
+ static Sound::System *sound = NULL;
+ static Sound::SourceMusic *music = NULL;
+@@ -167,6 +170,10 @@ extern "C" {
+ 
+     spec->userdata = sound;
+     spec->callback = sound->GetCallback();
++#ifdef FUNKEY_LAYER
++		/* the console's last stage, after the mixer */
++		funkey_sound_wrap(&spec->callback, &spec->userdata);
++#endif
+ 
+ 		SDL_AudioSpec asked = *spec;
+ 		SDL_AudioSpec obtained;
+@@ -194,6 +201,9 @@ extern "C" {
+ 				} else
+ 					sound->SetStatus(Sound::eInitialized);
+ 			}
++#ifdef FUNKEY_LAYER
++			funkey_sound_opened(&asked, &obtained, converted);
++#endif
+ 			/*
+ 			fprintf(stderr, "[sound] frequency: %d\n", obtained.freq);
+ 			fprintf(stderr, "[sound] format: %d\n", obtained.format);
+diff --git a/src/game/camera.c b/src/game/camera.c
+index 135c16d..fa43650 100644
+--- a/src/game/camera.c
++++ b/src/game/camera.c
+@@ -1,5 +1,8 @@
+ #include "video/video.h"
+ #include "input/input.h"
++#ifdef FUNKEY_LAYER
++#include "funkey.h"
++#endif
+ 
+ static void writeCamDefaults(Camera *cam, int type) {
+   cam_defaults[cam->type.type][type] = cam->movement[type];
+@@ -251,6 +254,10 @@ void nextCameraType(void) {
+   int current_cam_type = getSettingi("camType");
+   int new_cam_type = (current_cam_type + 1) % CAM_COUNT;
+   
++#ifdef FUNKEY_LAYER
++  if(new_cam_type == CAM_TYPE_MOUSE && funkey_console())
++    new_cam_type = (new_cam_type + 1) % CAM_COUNT; /* no mouse on the console */
++#endif
+   setSettingi("camType", new_cam_type);
+ 
+   /* update the cached setting */
+diff --git a/src/game/init.c b/src/game/init.c
+index 2598ad1..1240a8d 100644
+--- a/src/game/init.c
++++ b/src/game/init.c
+@@ -3,6 +3,9 @@
+ #include "game/gltron.h"
+ #include "base/util.h"
+ #include "scripting/scripting.h"
++#ifdef FUNKEY_LAYER
++#include "funkey.h"
++#endif
+ 
+ void initSubsystems(int argc, const char *argv[]) {
+ 	initFilesystem(argc, argv);
+@@ -23,11 +26,19 @@ void initScripting(void) {
+ 	runScript(PATH_SCRIPTS, "joystick.lua");
+ }
+ 
++/* the default settings: upstream's, and the console's on top of them */
++static void loadDefaults(void) {
++	runScript(PATH_SCRIPTS, "config.lua");
++	runScript(PATH_SCRIPTS, "artpack.lua");
++#ifdef FUNKEY_LAYER
++	funkey_settings_defaults();
++#endif
++}
++
+ void initConfiguration(int argc, const char *argv[])
+ {
+   /* load some more defaults from config file */
+-	runScript(PATH_SCRIPTS, "config.lua");
+-	runScript(PATH_SCRIPTS, "artpack.lua");
++	loadDefaults();
+ 	
+   /* go for .gltronrc (or whatever is defined in RC_NAME) */
+   {
+@@ -50,19 +61,21 @@ void initConfiguration(int argc, const char *argv[])
+ 	
+ 	if(!isSetting("version") || getSettingf("version") < 0.70f) {
+ 		/* load some more defaults from config file */
+-		runScript(PATH_SCRIPTS, "config.lua");
+-		runScript(PATH_SCRIPTS, "artpack.lua");
++		loadDefaults();
+ 		printf("[warning] old config file found, overriding using defaults\n");
+ 	}
+ 	// check if config is valid
+ 	scripting_GetGlobal("save_completed", NULL);
+ 	if(scripting_IsNilResult()) {
+-		runScript(PATH_SCRIPTS, "config.lua");
+-		runScript(PATH_SCRIPTS, "artpack.lua");
++		loadDefaults();
+ 		printf("[warning] defunct config file found, overriding using defaults\n");
+ 	}
+ 		
+ 	setSettingf("version", 0.70f);
++#ifdef FUNKEY_LAYER
++	/* what the console needs whatever the settings say */
++	funkey_settings_force();
++#endif
+ 
+   /* parse any comandline switches overrinding the loaded settings */
+   parse_args(argc, argv);
+diff --git a/src/game/init_sdl.c b/src/game/init_sdl.c
+index bb787e5..65faadf 100644
+--- a/src/game/init_sdl.c
++++ b/src/game/init_sdl.c
+@@ -2,6 +2,9 @@
+ 
+ #include "SDL.h"
+ #include <stdlib.h>
++#ifdef FUNKEY_LAYER
++#include "funkey.h"
++#endif
+ 
+ int video_initialized = 0;
+ 
+@@ -24,6 +27,10 @@ void inputInit(void) {
+ 	/* keyboard */
+   SDL_EnableKeyRepeat(0, 0); /* turn keyrepeat off */
+   
++#ifdef FUNKEY_LAYER
++	if(funkey_console())
++		return; /* the console's buttons are keys: no joysticks */
++#endif
+ 	/* joystick */
+ 	if(SDL_Init(SDL_INIT_JOYSTICK) >= 0) {
+ 		int i;
+diff --git a/src/gltron.c b/src/gltron.c
+index 4f91bea..14c3d5e 100644
+--- a/src/gltron.c
++++ b/src/gltron.c
+@@ -9,8 +9,15 @@
+ #include "base/util.h"
+ #include "audio/audio.h"
+ #include "SDL.h"
++#ifdef FUNKEY_LAYER
++#include "funkey.h"
++#endif
+ 
+ int main(int argc, const char *argv[] ) {
++#ifdef FUNKEY_LAYER
++	/* the console layer first: no other thread may exist yet */
++	funkey_start(argc, argv);
++#endif
+ 	initSubsystems(argc, argv);
+ 	runScript(PATH_SCRIPTS, "main.lua");
+ 	/* the mixer must not run while the program is taken down around it */

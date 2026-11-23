@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=GLtron
+Comment=Light cycles in 3D: GLtron 0.70, one or two players
+Icon=gltron
+Exec=gltron.sh
+Terminal=false
+X-OD-NeedsDownscaling=false
+Categories=games;

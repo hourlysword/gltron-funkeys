@@ -20,7 +20,8 @@ set(GLTRON_PREF_DIR "~" CACHE STRING "The folder for the game's settings file an
 # What draws the picture:
 #   gl    the system's OpenGL. The PC reference build (host-gl): upstream drawing as it always has.
 #   soft  src/softgl, our own OpenGL 1.x subset, on a plain SDL surface (src/funkey/video_system.c in place of
-#         upstream's nebu/video/video_system.c). No OpenGL library is linked.
+#         upstream's nebu/video/video_system.c). No OpenGL library is linked. These builds also have src/funkey,
+#         the console layer (its hooks in the patched upstream sources are compiled with FUNKEY_LAYER).
 set(GFK_VIDEO "gl" CACHE STRING "What draws the picture: gl or soft")
 set_property(CACHE GFK_VIDEO PROPERTY STRINGS gl soft)
 if(NOT GFK_VIDEO MATCHES "^(gl|soft)$")
@@ -49,9 +50,8 @@ set(NEBU_SOURCES
     video/console.c video/pixels.c video/png_texture.c video/video_system.c)
 list(TRANSFORM NEBU_SOURCES PREPEND "${GLTRON_SRC}/nebu/")
 if(GFK_VIDEO STREQUAL "soft")
-    # The one upstream file that asks SDL for an OpenGL context: ours opens a plain surface.
+    # The one upstream file that asks SDL for an OpenGL context: src/funkey's opens a plain surface.
     list(REMOVE_ITEM NEBU_SOURCES "${GLTRON_SRC}/nebu/video/video_system.c")
-    list(APPEND NEBU_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/funkey/video_system.c")
 endif()
 
 set(GAME_SOURCES
@@ -135,7 +135,18 @@ if(GFK_VIDEO STREQUAL "soft")
     # game's '#include "SDL_opengl.h"' must find before SDL's: hence BEFORE.
     add_subdirectory(src/softgl)
     target_include_directories(gltron BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/softgl/include")
-    target_link_libraries(gltron PRIVATE softgl)
+
+    # src/funkey builds the console layer, "funkey": the window on softgl, the buttons, the sound's last stage, the
+    # stop signals and the power-off. It calls the game back, and links before softgl, which it draws with.
+    add_subdirectory(src/funkey)
+    if(CMAKE_CROSSCOMPILING)
+        target_link_libraries(funkey PRIVATE funkey_sdl softgl pthread)
+        target_compile_definitions(gltron PRIVATE FUNKEY_TARGET)
+    else()
+        target_link_libraries(funkey PRIVATE PkgConfig::SDL softgl pthread)
+    endif()
+    target_compile_definitions(gltron PRIVATE FUNKEY_LAYER)
+    target_link_libraries(gltron PRIVATE funkey softgl)
 else()
     set(OpenGL_GL_PREFERENCE LEGACY)
     find_package(OpenGL REQUIRED)

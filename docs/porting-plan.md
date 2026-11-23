@@ -7,7 +7,10 @@ the console and playing the same game as the PC; logic 0.8 ms, sound 0.6 ms and 
 there at 1008 MHz, rasterising estimated at 14 ms. M2 (docs/m2-picture.md), also that day: `softgl` draws, and its
 picture matches the PC's OpenGL; a frame in play costs 79 ms on the console as first written (12 pictures a
 second), 83% of it in the one generic pixel function that M4 replaces. 30 pictures a second needs the frame 2.4
-times faster, 60 needs 4.8 times. Next: M3.
+times faster, 60 needs 4.8 times. M3 (docs/m3-on-the-console.md), also that day: the console layer, the OPK and
+the test VM; the game runs on the console's screen with its buttons and sound, a round at 21 to 30 pictures a
+second with nearest filtering (the default) and 13 to 17 with bilinear. My first play test, 2026-11-23: buttons,
+speaker, two players and the power button all work, and nearest filtering is fine on the real screen. Next: M4.
 
 Numbers are marked *(upstream)* when they come from GLtron's source or its packagers, *(console)* when measured on a
 FunKey S in my other FunKey S projects, and *(estimate)* when they are guesses that a milestone below replaces with
@@ -340,25 +343,39 @@ no `glDrawArrays`, no display lists.
       seed play different games), 0009 the screenshot's file never closed, 0010 the program ending with the sound
       still running (a crash at exit in about one PC run in eight)
 
-### M3: on the console
+### M3: on the console (done 2026-11-23: [m3-on-the-console.md](m3-on-the-console.md))
 
-- [ ] `src/funkey`: display with a pan per picture, buttons, sound on the right channel, power-off, logs
-- [ ] `libfkm.a`, static libraries, `check-elf.sh` passing
-- [ ] Launcher, desktop file, OPK with icons and licences; run in the VM, then on the console
-- [ ] Pictures a second and frame times from the timedemo on the console
-- [ ] My first play test: feel, controls, sound
+- [x] `src/funkey`: the screen as a hardware surface with a pan per picture (1.0 to 1.3 ms a picture), the buttons
+      in two layouts through upstream's own key bindings, the sound's last stage ((L+R)/2 to the right channel),
+      the power-off taken over with the settings written, every other way out writing them too, console defaults,
+      a log line every 5 s. Patches 0011 to 0014: three upstream fixes (settings saved twice lost the key
+      bindings; the mixer printed from the sound thread; the mixer ignored the device's rate) and the layer's hooks
+- [x] `libfkm.a`, static libraries, `check-elf.sh` passing (since M1)
+- [x] Launcher, desktop file, OPK (2.5 MB) with icon and licence notices (`opk/`, `scripts/funkey/make-opk.sh`,
+      `licenses.sh`). The test VM (`scripts/vm/`, `test.sh`: 28 checks of start, buttons, sound level and channel,
+      power button, SIGTERM and log, all passing), then the console (`scripts/device/play.sh`)
+- [x] Pictures a second and frame times on the console's screen at 1008 MHz, sound on: the timedemo in play 12.9 a
+      second with bilinear filtering and 22.1 with nearest; a scripted round at the game's own pace 13 to 17 and
+      21 to 30. The same state hashes as the PC. 21.5 MB of memory
+- [x] Decided: nearest filtering is the console's default; pause resumes with Start only
+- [x] My first play test (2026-11-23): the buttons, the speaker, a two-player round and the power button during a
+      game all work on the console. The grain of nearest filtering on the far floor did not bother me. What stood
+      out was the menu text that is too small to read, already on M5's list
 
 ### M4: speed
 
-The frame in play is 81 ms after M2 (pixels 63, geometry 15, the rest 3). The aim is about 17 ms: pixels 8,
-geometry 6. Each item measured before and after, in the order M2's numbers give:
+The frame in play is 81 ms after M2 (pixels 63, geometry 15, the rest 3); on the console's screen in M3 it is 78 ms
+with bilinear filtering and 45 with nearest. The aim is about 17 ms: pixels 8, geometry 6. Each item measured
+before and after, in the order M2's numbers give:
 
 1. Specialised span functions for the four kinds of pixel that are 90% of the frame: the sky (a flat fill), the
    floor (opaque texture, no depth), the walls (opaque texture with depth), flat blended fills (the map background,
    shadows); then the trail decal and the lit models. Each checked against the generic function to the bit
    (`SOFTGL_CHECK_SPANS`). NEON where a segment allows it.
 2. The sky not drawn where the floor covers it, or made part of the clear: a third of all pixels drawn.
-3. Bilinear or nearest filtering, decided on the console's own screen: nearest halves the generic function's cost.
+3. Filtering: settled at the play test. Nearest stays the console's default (it halves the generic function's
+   cost, and its grain did not bother me on the real screen), so the specialised functions of item 1 are written
+   for nearest sampling first. Bilinear stays available through the generic function.
 4. Triangle set-up without 64-bit divisions or library calls; the per-row set-up made incremental.
 5. Levels of detail picked for a 240-pixel screen (the 1,189-triangle cycle is never worth it here), low detail for
    shadows; whole models rejected by their bounding box before their vertices are transformed.
@@ -376,7 +393,9 @@ Not needed: the sound mixer (M1: 0.6 ms).
       Default arena size chosen by play
 - [ ] Two players: the two-view layout at 240×240, both players' buttons, the HUD in each view, its speed measured
       (the scene is drawn twice into half the pixels each)
-- [ ] Controls as settled; the FunKey menu; power-off and Instant Play
+- [ ] The FunKey menu on the Menu button; Instant Play; a power-off during loading. (The controls as settled and
+      the power-off itself are in since M3.) Left and Right stepping list values in the game's menus; Quit quitting
+      at once (upstream shows its credits and waits for a button: the play test's session sat there 14 minutes)
 - [ ] Stretch: the buttons rebound from the game's menu
 - [ ] Final icons
 - [ ] README written from the baseline's skeleton, with its "How it's made" section; `docs/` write-ups

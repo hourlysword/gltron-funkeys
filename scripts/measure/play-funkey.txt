@@ -1,0 +1,35 @@
+# A round played with the FunKey's buttons (u d l r, a b x y, m n = L R, s = Start, k = Fn), for
+# scripts/device/play.sh (GFK_SCRIPT) on the console, scripts/vm, or a PC build with GLTRON_FUNKEY=1 under
+# scripts/measure/play-script.sh. Screenshots with f12. Times in ms from the first frame.
+
+# the title menu, then Game > Start Game: the round waits for Start
+3000 key f12
+3500 key a
+5000 key a
+7000 key f12
+# Start: the round runs. Turns, a glance, a boost, the next camera
+7500 key s
+9000 key l
+10500 key r
+12000 down m
+13000 up m
+14000 down a
+16000 up a
+17000 key f12
+18000 key r
+20000 key l
+22000 key x
+24000 key f12
+26000 key r
+28000 key l
+# pause and resume
+30000 key s
+31000 key f12
+32000 key s
+36000 key r
+40000 key f12
+# the game's menu, and back to the round
+42000 key k
+43500 key f12
+44000 key k
+46000 quit

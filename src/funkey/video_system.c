@@ -3,24 +3,66 @@
  * The game's window as a plain SDL 1.2 surface drawn by src/softgl. This replaces GLtron's nebu/video/video_system.c,
  * which asks SDL for an OpenGL context, and has the same functions (nebu_video_system.h).
  *
- * The window is a 16-bit software surface, which SDL opens under X11 and with SDL_VIDEODRIVER=dummy alike, and a
- * softgl context of the window's size is created with it. A buffer swap ends the softgl frame, copies the picture to
- * the surface when the library has one, and flips the surface. The console's own display path comes later.
+ * On a PC the window is a 16-bit software surface, which SDL opens under X11 and with SDL_VIDEODRIVER=dummy alike, of
+ * the size the settings ask for. A buffer swap ends the softgl frame, copies the picture to the surface and flips it.
+ *
+ * On the console (the FunKey build) the screen is 240x240 and SDL's fbcon driver gives a hardware surface: the
+ * framebuffer's first page itself. Not double-buffered: the FunKey's display driver doesn't flip pages. A finished
+ * picture is copied into it and handed to the driver with FBIOPAN_DISPLAY, which then sends it to the panel once,
+ * instead of at every refresh of the panel; the display's SPI controller is kept powered meanwhile. Where SDL gives a
+ * software surface instead (the test VM's 32-bit framebuffer, SDL's dummy driver), SDL converts it at every flip.
+ *
+ * With the console's behaviour on (funkey.h), pictures are shown at most about 60 times a second, the rest of the
+ * time slept away (the menus would otherwise spin the one core for nothing), except in the timedemo; and every 5 s
+ * a "[funkey]" line goes to the log: the pictures shown, the frame time (from one picture shown to the next, the
+ * sleep left out), the present time (the picture finished, copied and handed over), the resident memory.
+ *
+ * Adapted from my other FunKey S projects.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef FUNKEY_TARGET
+#include <fcntl.h>
+#include <linux/fb.h>
+#include <sys/ioctl.h>
+#endif
 
 #include "Nebu_video.h"
 
 #include "SDL.h"
+#include "fkos.h"
+#include "funkey.h"
+#include "layer.h"
+#include "log.h"
 #include "softgl.h"
+
+#define PICTURE_SECONDS (1.0 / 60) /* at most about 60 pictures a second */
+#define STATS_SECONDS 5.0
 
 static SDL_Surface *screen;
 static softgl_context *gl;
 static int width, height;
 static int fullscreen;
 extern int video_initialized;
+
+#ifdef FUNKEY_TARGET
+/* The framebuffer, when the surface is its first page: pictures are handed to the driver with FBIOPAN_DISPLAY. */
+static int fb_fd = -1;
+static struct fb_var_screeninfo fb_var;
+#endif
+
+/* When the next picture may be shown, and when the last one was (after the sleep) */
+static double g_due, g_last;
+
+/* The pictures shown in the period and their times, for the 5-second line */
+static struct {
+    double start;
+    int pictures, frames;
+    double frame_sum, frame_max, present_sum;
+} stats;
 
 /* softgl's picture (RGB565, row 0 at the top) to the surface: copied row by row when the surface is RGB565 too, as
    it is when SDL gives the 16 bits per pixel asked for, otherwise blitted by SDL, which converts */
@@ -52,13 +94,92 @@ static void present(void)
     }
 }
 
+/* The surface's picture on the screen */
+static void show(void)
+{
+#ifdef FUNKEY_TARGET
+    if (fb_fd >= 0) {
+        /* The FunKey's driver returns an error even when it takes the picture: nothing to check */
+        if (ioctl(fb_fd, FBIOPAN_DISPLAY, &fb_var) != 0) {
+        }
+        return;
+    }
+#endif
+    SDL_Flip(screen);
+}
+
+/* The process's resident memory in MB, from /proc/self/statm */
+static double resident_mb(void)
+{
+    long pages = 0, resident = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (f == NULL)
+        return 0;
+    if (fscanf(f, "%ld %ld", &pages, &resident) != 2)
+        resident = 0;
+    fclose(f);
+    return resident * (double) sysconf(_SC_PAGESIZE) / (1024 * 1024);
+}
+
+static void sleep_for(double seconds)
+{
+    struct timespec ts;
+    ts.tv_sec = (time_t) seconds;
+    ts.tv_nsec = (long) ((seconds - (double) ts.tv_sec) * 1e9);
+    while (nanosleep(&ts, &ts) != 0) {
+        /* interrupted: the rest */
+    }
+}
+
+/* After a picture is shown (started at t0, shown at t1): the 5-second line, then the sleep up to the next picture */
+static void pace(double t0, double t1)
+{
+    double t = t1;
+    stats.pictures++;
+    stats.present_sum += t1 - t0;
+    if (g_last > 0) {
+        double frame = t1 - g_last;
+        stats.frames++;
+        stats.frame_sum += frame;
+        if (frame > stats.frame_max)
+            stats.frame_max = frame;
+    }
+    if (stats.start == 0)
+        stats.start = t1;
+    if (t1 - stats.start >= STATS_SECONDS) {
+        double period = t1 - stats.start;
+        char sound[160];
+        funkey_sound_notes(sound, sizeof(sound));
+        funkey_log("%.1f s: %d pictures (%.1f a second), frame %.1f ms mean, %.1f max, present %.2f ms mean, "
+                   "resident %.1f MB%s",
+                   period, stats.pictures, stats.pictures / period,
+                   stats.frames ? stats.frame_sum / stats.frames * 1000 : 0, stats.frame_max * 1000,
+                   stats.present_sum / stats.pictures * 1000, resident_mb(), sound);
+        memset(&stats, 0, sizeof(stats));
+        stats.start = t1;
+    }
+
+    if (!funkey_timedemo()) {
+        if (g_due > t1) {
+            sleep_for(g_due - t1);
+            t = funkey_now();
+        }
+        g_due = (g_due > t1 ? g_due : t1) + PICTURE_SECONDS;
+    }
+    g_last = t;
+}
+
 void SystemSwapBuffers(void)
 {
+    double t0;
     if (!gl)
         return;
+    t0 = funkey_now();
     softgl_end_frame(gl);
     present();
-    SDL_Flip(screen);
+    show();
+    if (funkey_console())
+        pace(t0, funkey_now());
 }
 
 void SystemInitWindow(int x, int y, int w, int h)
@@ -89,17 +210,73 @@ void SystemSetGamma(float red, float green, float blue)
     SDL_SetGamma(red, green, blue);
 }
 
+/* What the window turned out to be, for the log */
+static void describe(void)
+{
+    char driver[32];
+    const SDL_VideoInfo *info = SDL_GetVideoInfo();
+    funkey_log("screen: SDL's %s driver, %dx%d, %d bits a pixel%s, %s surface (display %d bits a pixel)",
+               SDL_VideoDriverName(driver, sizeof(driver)) ? driver : "?", screen->w, screen->h,
+               screen->format->BitsPerPixel, screen->format->Rmask == 0xF800 ? " RGB565" : "",
+               (screen->flags & SDL_HWSURFACE) ? "a hardware" : "a software",
+               info != NULL && info->vfmt != NULL ? info->vfmt->BitsPerPixel : 0);
+#ifdef FUNKEY_TARGET
+    if (fb_fd >= 0) {
+        struct fb_fix_screeninfo fix;
+        if (ioctl(fb_fd, FBIOGET_FSCREENINFO, &fix) != 0)
+            memset(&fix, 0, sizeof(fix));
+        funkey_log("framebuffer: %ux%u visible, %ux%u virtual, %u bits a pixel, %u bytes a line; pictures handed to "
+                   "the driver with FBIOPAN_DISPLAY",
+                   fb_var.xres, fb_var.yres, fb_var.xres_virtual, fb_var.yres_virtual, fb_var.bits_per_pixel,
+                   fix.line_length);
+    } else {
+        funkey_log("framebuffer: not the surface (a software surface: SDL shows it at every flip)");
+    }
+#endif
+    if (funkey_console())
+        funkey_log("pictures: %s", funkey_timedemo() ? "as many as can be made (the timedemo)"
+                                                     : "at most about 60 a second");
+}
+
 int SystemCreateWindow(char *name)
 {
     Uint32 f = SDL_SWSURFACE;
+    int w = width, h = height;
+    static int crash_handler;
     (void) name;
     if (fullscreen & SYSTEM_FULLSCREEN)
         f |= SDL_FULLSCREEN;
-    if ((screen = SDL_SetVideoMode(width, height, 16, f)) == NULL) {
+#ifdef FUNKEY_TARGET
+    /* The console's screen whatever the settings say. A hardware surface: the framebuffer's first page. */
+    w = FUNKEY_SCREEN_W;
+    h = FUNKEY_SCREEN_H;
+    f = SDL_FULLSCREEN | SDL_HWSURFACE;
+#endif
+    if ((screen = SDL_SetVideoMode(w, h, 16, f)) == NULL) {
         fprintf(stderr, "[system] Couldn't set video mode: %s\n", SDL_GetError());
         exit(1); /* OK: critical, no visual */
     }
     SDL_WM_SetCaption("GLtron", "");
+#ifdef FUNKEY_TARGET
+    SDL_ShowCursor(SDL_DISABLE);
+    /* The surface is the framebuffer only as a hardware surface */
+    if (screen->flags & SDL_HWSURFACE) {
+        fb_fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+        if (fb_fd >= 0 && ioctl(fb_fd, FBIOGET_VSCREENINFO, &fb_var) != 0) {
+            close(fb_fd);
+            fb_fd = -1;
+        }
+        fb_var.xoffset = fb_var.yoffset = 0;
+    }
+    fkos_keep_spi_powered();
+#endif
+    if (!crash_handler) {
+        /* after SDL_Init(), so that it hands over to SDL's handler, which gives the text console back */
+        fkos_install_crash_handler();
+        crash_handler = 1;
+    }
+    if (funkey_console() || fkos_takeover())
+        describe();
     gl = softgl_create(screen->w, screen->h);
     if (!gl) {
         fprintf(stderr, "[system] Couldn't create a %dx%d softgl context\n", screen->w, screen->h);
@@ -116,6 +293,11 @@ void SystemDestroyWindow(int id)
     (void) id;
     softgl_destroy(gl);
     gl = NULL;
+#ifdef FUNKEY_TARGET
+    if (fb_fd >= 0)
+        close(fb_fd);
+    fb_fd = -1;
+#endif
     screen = NULL;
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     video_initialized = 0;

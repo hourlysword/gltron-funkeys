@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Sun, 22 Nov 2026 20:19:14 -0500
+Subject: [PATCH] The mixer runs at the rate the sound device opened with
+
+Audio_Init() asked for 22050 Hz and never looked at what it got: on a
+device that opens at another rate the sound played at the wrong speed.
+The mixer and its decoders now run at the device's rate when the device
+took 16-bit stereo, which the mixer's code counts on; for any other
+format the device is opened again with SDL converting from the mixer's.
+---
+ nebu/include/audio/nebu_SoundSystem.h |  2 ++
+ src/audio/sound_glue.cpp              | 21 ++++++++++++++++++++-
+ 2 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/nebu/include/audio/nebu_SoundSystem.h b/nebu/include/audio/nebu_SoundSystem.h
+index a676be7..d0377b5 100644
+--- a/nebu/include/audio/nebu_SoundSystem.h
++++ b/nebu/include/audio/nebu_SoundSystem.h
+@@ -46,6 +46,8 @@ namespace Sound {
+     void Idle(); /* remove dead sound sources */
+     void AddSource(Source* source);
+     Sound_AudioInfo* GetAudioInfo() { return &_info; };
++    /* the rate the mixer runs at, and the sources are decoded at */
++    void SetRate(int rate) { _info.rate = rate; };
+     Listener& GetListener() { return _listener; };
+     void SetMixMusic(int value) { _mix_music = value; };
+     void SetMixFX(int value) { _mix_fx = value; };
+diff --git a/src/audio/sound_glue.cpp b/src/audio/sound_glue.cpp
+index 814f086..88769d4 100644
+--- a/src/audio/sound_glue.cpp
++++ b/src/audio/sound_glue.cpp
+@@ -168,13 +168,32 @@ extern "C" {
+     spec->userdata = sound;
+     spec->callback = sound->GetCallback();
+ 
++		SDL_AudioSpec asked = *spec;
+ 		SDL_AudioSpec obtained;
++		int converted = 0;
+ 
+     if(SDL_OpenAudio( spec, &obtained ) != 0) {
+       fprintf(stderr, "[error] %s\n", SDL_GetError());
+       sound->SetStatus(Sound::eUninitialized);
+     } else {
+-      sound->SetStatus(Sound::eInitialized);
++			/* The mixer makes 16-bit stereo, which fxShift() counts on, at the
++				 rate the device took: at the rate asked for, the sound would play
++				 at the wrong speed wherever the device took another. A device that
++				 took another format or channel count gets the mixer's converted by
++				 SDL instead. */
++			if(obtained.format == AUDIO_S16SYS && obtained.channels == 2) {
++				sound->SetRate(obtained.freq);
++				sound->SetStatus(Sound::eInitialized);
++			} else {
++				SDL_CloseAudio();
++				*spec = asked;
++				converted = 1;
++				if(SDL_OpenAudio( spec, NULL ) != 0) {
++					fprintf(stderr, "[error] %s\n", SDL_GetError());
++					sound->SetStatus(Sound::eUninitialized);
++				} else
++					sound->SetStatus(Sound::eInitialized);
++			}
+ 			/*
+ 			fprintf(stderr, "[sound] frequency: %d\n", obtained.freq);
+ 			fprintf(stderr, "[sound] format: %d\n", obtained.format);

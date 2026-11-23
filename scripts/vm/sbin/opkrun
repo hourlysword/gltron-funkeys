@@ -1,0 +1,82 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Stand-in for FunKey-OS's opkrun in the test VM: mounts the OPK at /opk (squashfs, read-only) and, as opkrun.c does,
+# runs the desktop entry's Exec from /opk, split on spaces, with %f replaced by the file's real path or, without a
+# file, dropped together with every argument after it; a program in the OPK runs as ./<name>. Runs `keymap rom`, then
+# the program with its PID recorded, waits, erases the PID, runs `keymap default` and unmounts the OPK. Everything it
+# does goes to /tmp/funkey-os.log.
+#
+# With fkvm.tone=1 on the kernel command line (run.sh: FKVM_TONE), sound.py's test tone, which make-vm.sh put in
+# /usr/local/share/fkvm/music, is bound over the OPK's music folder: the game then plays it as its music.
+#
+# usage: opkrun [-m <desktop file>] <opk> [file]
+#
+# Adapted from my other FunKey S projects.
+log=/tmp/funkey-os.log
+up() { cut -d' ' -f1 /proc/uptime; }
+metadata=""
+if [ "$1" = -m ]; then
+	metadata="$2"
+	shift 2
+fi
+opk="$1"
+file="$2"
+mkdir -p /opk
+if ! mount -t squashfs -o loop,ro "$opk" /opk; then
+	echo "$(up) opkrun: cannot mount $opk" >> "$log"
+	exit 1
+fi
+echo "$(up) opkrun: mounted $opk at /opk" >> "$log"
+tone=""
+if grep -q 'fkvm\.tone=1' /proc/cmdline && [ -d /opk/music ]; then
+	if mount --bind /usr/local/share/fkvm/music /opk/music; then
+		tone=1
+		echo "$(up) opkrun: test tone in place of the OPK's music: $(ls /opk/music | tr '\n' ' ')" >> "$log"
+	else
+		echo "$(up) opkrun: cannot put the test tone in place of the OPK's music" >> "$log"
+	fi
+fi
+if [ -n "$metadata" ]; then
+	desktop="/opk/$metadata"
+else
+	desktop="$(ls /opk/*.funkey-s.desktop | head -n 1)"
+fi
+words="$(sed -n 's/^Exec=//p' "$desktop" | head -n 1 | tr -d '\r')"
+target=""
+set -f
+set --
+for word in $words; do
+	if [ "$word" = "%f" ]; then
+		[ -n "$file" ] || break
+		target="$(realpath "$file")"
+		set -- "$@" "$target"
+	else
+		set -- "$@" "$word"
+	fi
+done
+set +f
+cd /opk || exit 1
+echo "$(up) opkrun: $desktop: $(printf "'%s' " "$@")" >> "$log"
+if [ -n "$target" ]; then
+	keymap rom "$target"
+else
+	keymap rom
+fi
+program="$1"
+shift
+case "$program" in
+	*/*) ;;
+	*) [ -x "$program" ] && program="./$program" ;;
+esac
+"$program" "$@" &
+son=$!
+pid record "$son"
+wait "$son"
+status=$?
+pid erase
+cd /
+keymap default
+[ -z "$tone" ] || umount /opk/music 2>/dev/null
+umount /opk 2>/dev/null
+echo "$(up) opkrun: status $status" >> "$log"
+exit $status

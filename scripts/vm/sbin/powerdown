@@ -1,0 +1,100 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Stand-in for FunKey-OS's powerdown in the test VM: as the real one, but it logs into /tmp/funkey-os.log instead of
+# powering off.
+#   schedule <delay>  sends SIGUSR1 to the recorded PID, then powers off ("now") <delay> seconds later, unless it is
+#                     killed meanwhile (`pkill -f "powerdown schedule"`, which a program that takes the power-off
+#                     over does, or `powerdown handle`)
+#   handle            kills the scheduled power-offs
+#   now               lists the files it has open, and the files any process has open for writing on the card
+#                     (FunKey-OS remounts the SD card read-only next, which such a file prevents), syncs, and marks
+#                     the system as powering off (/run/rebooting): the VM's init then cuts the power
+# schedule and now also log the state of the game's settings file, which shows whether the power-off wrote it.
+#
+# usage: powerdown now | handle | schedule <delay>
+#
+# Adapted from my other FunKey S projects.
+log=/tmp/funkey-os.log
+settings=/mnt/FunKey/gltron/.gltronrc
+up() { cut -d' ' -f1 /proc/uptime; }
+settings_state() {
+	if [ -f "$settings" ]; then
+		stat -c '%s bytes, modified %y' "$settings"
+	else
+		echo "none"
+	fi
+}
+# Every file that a process has open for writing on the card, into $found, by process ("PID n (command line)
+# fd:file..."): the VM's disk, that is anything but /dev, /proc, /sys, the tmpfs folders (/tmp, /run) and the OPK
+# (read-only). One ls for all the processes; the open flags from fdinfo. Not run in a $(...), whose subshell would
+# show this process's files a second time.
+open_for_writing() {
+	found=""
+	ls -l /proc/[0-9]*/fd 2> /dev/null | awk '
+		/^\/proc\/[0-9]+\/fd:$/ { split($0, part, "/"); pid = part[3]; next }
+		/ -> \// {
+			at = index($0, " -> ")
+			target = substr($0, at + 4)
+			if (target ~ /^\/(dev|proc|sys|tmp|run|opk)(\/|$)/)
+				next
+			fd = substr($0, 1, at - 1)
+			sub(/.* /, "", fd)
+			flags = ""
+			info = "/proc/" pid "/fdinfo/" fd
+			while ((getline line < info) > 0)
+				if (line ~ /^flags:/)
+					flags = line
+			close(info)
+			# The access mode is the last digit of the (octal) flags: 1 write only, 2 read and write.
+			if (flags ~ /[12]$/)
+				print pid, fd, target
+		}' > "/tmp/powerdown-fds.$$"
+	last=""
+	while read -r pid fd target; do
+		if [ "$pid" != "$last" ]; then
+			cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2> /dev/null)"
+			found="$found${last:+;} PID $pid (${cmdline% })"
+			last="$pid"
+		fi
+		found="$found $fd:$target"
+	done < "/tmp/powerdown-fds.$$"
+	rm -f "/tmp/powerdown-fds.$$"
+}
+now() {
+	echo "$(up) powerdown now (PID $$): open: $(ls -l /proc/$$/fd | sed -n 's/.* \([0-9]*\) -> /\1:/p' | tr '\n' ' ')" >> "$log"
+	open_for_writing
+	echo "$(up) powerdown now: open for writing on the card:${found:- none}" >> "$log"
+	echo "$(up) powerdown now: settings: $(settings_state)" >> "$log"
+	sync
+	touch /run/rebooting
+	echo "$(up) powerdown now: synced, powering off" >> "$log"
+}
+case "$1" in
+	schedule)
+		pid="$(cat /var/run/funkey.pid 2>/dev/null)"
+		echo "$(up) powerdown schedule $2: settings: $(settings_state)" >> "$log"
+		echo "$(up) powerdown schedule $2: kill -USR1 $pid ($(tr '\0' ' ' < "/proc/${pid:-0}/cmdline" 2>/dev/null))" >> "$log"
+		kill -USR1 "$pid" > /dev/null 2>&1
+		sleep "$2"
+		echo "$(up) powerdown schedule: NOT cancelled after $2 s" >> "$log"
+		now
+		;;
+	handle)
+		echo "$(up) powerdown handle (PID $$)" >> "$log"
+		# As `pkill -f "powerdown schedule"` (Debian's static busybox has no pkill): one ps, so that it costs no
+		# more than pkill.
+		ps -o pid,args | while read -r pid args; do
+			case "$args" in
+				*"powerdown schedule"*)
+					kill "$pid" 2> /dev/null && echo "$(up) powerdown handle: killed $pid" >> "$log" ;;
+			esac
+		done
+		;;
+	now)
+		now
+		;;
+	*)
+		echo "usage: powerdown now|handle|schedule <delay>" >&2
+		exit 1
+		;;
+esac
