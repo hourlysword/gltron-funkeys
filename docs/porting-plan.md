@@ -4,8 +4,10 @@ Status: plan drafted and its questions answered 2026-11-22 (see the end). M0 and
 fetched and pinned, built for the PC on real OpenGL, the timedemo running and repeatable, the OpenGL calls listed. M1
 (docs/m1-measured.md): the front half of `softgl` written, counting what the game draws; the FunKey build running on
 the console and playing the same game as the PC; logic 0.8 ms, sound 0.6 ms and geometry 7.2 ms a frame measured
-there at 1008 MHz, rasterising estimated at 14 ms. 30 pictures a second is within reach, 60 needs the worst frames
-halved. Next: M2.
+there at 1008 MHz, rasterising estimated at 14 ms. M2 (docs/m2-picture.md), also that day: `softgl` draws, and its
+picture matches the PC's OpenGL; a frame in play costs 79 ms on the console as first written (12 pictures a
+second), 83% of it in the one generic pixel function that M4 replaces. 30 pictures a second needs the frame 2.4
+times faster, 60 needs 4.8 times. Next: M3.
 
 Numbers are marked *(upstream)* when they come from GLtron's source or its packagers, *(console)* when measured on a
 FunKey S in my other FunKey S projects, and *(estimate)* when they are guesses that a milestone below replaces with
@@ -247,7 +249,7 @@ as they are, and anything derived from code with other terms stays where it is a
 | `opk/` | Desktop file, launcher, icon sources and scripts |
 | `scripts/` | `env.sh`, `fetch-upstream.sh`, `export-patches.sh`, `build.sh`; `funkey/`, `measure/`, `device/`, `vm/` |
 
-Ignored by git: build output, `*.opk`, the upstream work tree, logs brought back from tests, and `docs-private/`.
+Ignored by git: build output, `*.opk`, the upstream work tree and logs brought back from tests.
 
 ## Milestones
 
@@ -312,19 +314,31 @@ no `glDrawArrays`, no display lists.
 - [x] The frame added up: about 24 ms on average with nothing tuned (41 pictures a second), about 32 ms at the 95th
       percentile. **Decision:** aim for 60, with 30 as the floor that already holds on average; the detail levels
       for a 240-pixel screen, the sky and the crash effects are the first things to make cheaper (M4)
-- [ ] Open: under QEMU's user-mode emulation upstream's form of the demo plays differently from the PC and from the
-      console (the in-play form matches everywhere); comparisons under QEMU use the in-play form until it is
-      understood
+- [x] Was open: under QEMU's user-mode emulation upstream's form of the demo played differently from the PC and
+      from the console. Closed in M2: an uninitialised field in upstream's computer players (patch 0008)
 
-### M2: a picture, on the PC first
+### M2: a picture, on the PC first (done 2026-11-22: [m2-picture.md](m2-picture.md))
 
-- [ ] `softgl` complete in portable C: state, matrices, lighting, immediate mode and arrays, clipping, the generic
-      span function, textures, lines and points
-- [ ] The 240×240 view: viewport table and projection patched
-- [ ] `host-soft` screenshots of the timedemo compared with `host-gl` at the same ticks; the differences listed and
-      explained
-- [ ] Menus and HUD looked at in 240×240 screenshots; the list of what has to be re-laid out
-- [ ] Instructions per frame under QEMU
+- [x] `softgl` complete in portable C: lighting, the rasteriser with the exact fill rule (`raster.c`), one generic
+      span function for every pipeline and the frame for specialised ones with a bit-for-bit checker (`span.c`),
+      textures nearest and bilinear with the mipmap level chosen per row, blending, fog, polygon offset, lines,
+      points, `glReadPixels`. RGB565 colour, 16-bit depth. 174 unit checks, on the PC and under QEMU
+- [x] The 240×240 view: patch 0006, in M1
+- [x] `host-soft` screenshots of the timedemo compared with `host-gl` at the same frames
+      (`scripts/measure/compare-shots.py`): 2% to 8% of the pixels differ by more than 16 of 255, from lines that
+      are not antialiased, the mipmap level per row, texel choice at grazing angles and 16-bit blending. Nothing
+      missing or misplaced
+- [x] Menus and HUD looked at in 240×240 screenshots, on both builds (patch 0007: scripted keys;
+      `scripts/measure/play-script.sh`, `tour-menus.txt`). The list of what has to be re-laid out is in the
+      write-up: four menus unreadable or borderline, PC key names, the map a ninth of the screen and over the
+      messages
+- [x] Instructions per frame under QEMU (`scripts/measure/armprof.sh`): 51 million in play, 83% in the generic span
+      function at 320 a pixel; 27 million with nearest filtering
+- [x] Ahead of M3, the drawn frame timed on the console without a screen: 78.5 ms in play at 1008 MHz, 15.7 ms of
+      it for everything but the pixels
+- [x] Three upstream bugs fixed on the way: 0008 per-player data read before it was set (one field made the same
+      seed play different games), 0009 the screenshot's file never closed, 0010 the program ending with the sound
+      still running (a crash at exit in about one PC run in eight)
 
 ### M3: on the console
 
@@ -336,29 +350,37 @@ no `glDrawArrays`, no display lists.
 
 ### M4: speed
 
-Each item measured before and after, in rough order of expected value:
+The frame in play is 81 ms after M2 (pixels 63, geometry 15, the rest 3). The aim is about 17 ms: pixels 8,
+geometry 6. Each item measured before and after, in the order M2's numbers give:
 
-1. Specialised span functions for the state combinations M1 found, NEON segments.
-2. Levels of detail picked for a 240-pixel screen (the 1,245-triangle cycle is never worth it here), low detail for
-   shadows.
-3. Opaque-texture detection, the sky as part of the clear, mip level per triangle.
-4. Cheaper forms of the effects other ports had to drop (spires, shockwaves, exploding model, recognizer outline),
-   only where M1 shows they cost too much.
-5. The trail buffers built once and reused instead of allocated every frame; upstream's unchecked 1,000-vertex
+1. Specialised span functions for the four kinds of pixel that are 90% of the frame: the sky (a flat fill), the
+   floor (opaque texture, no depth), the walls (opaque texture with depth), flat blended fills (the map background,
+   shadows); then the trail decal and the lit models. Each checked against the generic function to the bit
+   (`SOFTGL_CHECK_SPANS`). NEON where a segment allows it.
+2. The sky not drawn where the floor covers it, or made part of the clear: a third of all pixels drawn.
+3. Bilinear or nearest filtering, decided on the console's own screen: nearest halves the generic function's cost.
+4. Triangle set-up without 64-bit divisions or library calls; the per-row set-up made incremental.
+5. Levels of detail picked for a 240-pixel screen (the 1,189-triangle cycle is never worth it here), low detail for
+   shadows; whole models rejected by their bounding box before their vertices are transformed.
+6. Cheaper forms of the effects other ports had to drop (spires, shockwaves, exploding model, recognizer outline):
+   they make the worst frames.
+7. The trail buffers built once and reused instead of allocated every frame; upstream's unchecked 1,000-vertex
    trail buffer given a bound.
-6. Sound: fixed-point or NEON mixing if M1 shows the float mixer matters.
-7. Profile-guided optimisation; OVERCLOCK measured.
+8. Profile-guided optimisation; OVERCLOCK measured.
+
+Not needed: the sound mixer (M1: 0.6 ms).
 
 ### M5: fit for the screen, and polish
 
-- [ ] Menus re-laid out and trimmed; HUD sizes for 240 pixels; default arena size chosen by play
+- [ ] Menus re-laid out and trimmed, HUD sizes for 240 pixels: the list is in [m2-picture.md](m2-picture.md).
+      Default arena size chosen by play
 - [ ] Two players: the two-view layout at 240×240, both players' buttons, the HUD in each view, its speed measured
       (the scene is drawn twice into half the pixels each)
 - [ ] Controls as settled; the FunKey menu; power-off and Instant Play
 - [ ] Stretch: the buttons rebound from the game's menu
 - [ ] Final icons
 - [ ] README written from the baseline's skeleton, with its "How it's made" section; `docs/` write-ups
-- [ ] Kit and release scripts; tester notes in `docs-private/`
+- [ ] Kit and release scripts
 
 ### M6: release
 

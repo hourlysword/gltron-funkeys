@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * Statistics: per frame and per state key, what the game asked to draw and what drawing it would take. The front end
- * and the back end add to the row of the key a primitive is drawn with; at the end of each frame the rows are
- * written as CSV and emptied.
+ * Statistics: per frame and per state key, what the game asked to draw and what drawing it took. The front end and
+ * the back end add to the row of the key a primitive is drawn with; at the end of each frame the rows are written as
+ * CSV and emptied.
  *
  * SOFTGL_STATS (read at the first softgl_create) names the CSV file: a header line, then one row per frame per state
  * key, the frame number first, in the order the keys first appeared in the frame. "<name>.textures.csv" gets one row
@@ -177,7 +177,7 @@ static void write_header(FILE *f)
     int b;
     fputs("frame,prim,vp_x,vp_y,vp_w,vp_h,tex,env,tex_alpha,blend,depth_test,depth_write,lighting,shade,fog,offset,"
           "cull,poly_mode,buffers,draws,verts,prims,tri_outside,tri_culled,tri_clipped,tri_empty,tri_drawn,px,rows,"
-          "px_cut",
+          "px_cut,z_tested,z_passed",
           f);
     for (b = 0; b < SGL_HIST_BUCKETS; b++)
         fprintf(f, ",h%d_tris,h%d_px", b, b);
@@ -215,8 +215,9 @@ static void write_row(FILE *f, unsigned long frame, const sgl_stats_row *r)
             clear || k->prim == SGL_PRIM_POINT ? "-" : (k->flags & SGL_KF_SMOOTH) ? "smooth" : "flat",
             (k->flags & SGL_KF_FOG) != 0, offset, k->prim == SGL_PRIM_TRI ? cull_names[k->cull] : "-",
             mode_names[k->poly_mode], buffers);
-    fprintf(f, ",%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u", r->draws, r->verts, r->prims, r->tri_outside, r->tri_culled,
-            r->tri_clipped, r->tri_empty, r->tri_drawn, r->px, r->rows, r->px_cut);
+    fprintf(f, ",%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u", r->draws, r->verts, r->prims, r->tri_outside,
+            r->tri_culled, r->tri_clipped, r->tri_empty, r->tri_drawn, r->px, r->rows, r->px_cut, r->z_tested,
+            r->z_passed);
     for (b = 0; b < SGL_HIST_BUCKETS; b++)
         fprintf(f, ",%u,%u", r->hist_tris[b], r->hist_px[b]);
     fprintf(f, ",%u,%.1f,%u,%u\n", r->lines, r->line_px, r->points, r->point_px);
@@ -423,6 +424,8 @@ void sgl_stats_total(const struct softgl_context *c, sgl_stats_row *t)
         t->px += r->px;
         t->rows += r->rows;
         t->px_cut += r->px_cut;
+        t->z_tested += r->z_tested;
+        t->z_passed += r->z_passed;
         for (b = 0; b < SGL_HIST_BUCKETS; b++) {
             t->hist_tris[b] += r->hist_tris[b];
             t->hist_px[b] += r->hist_px[b];

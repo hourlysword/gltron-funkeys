@@ -104,7 +104,7 @@ static void quad_cw(float x0, float y0, float x1, float y1)
     glEnd();
 }
 
-/* ---- a back end that keeps what it is handed, then counts it -------------------------------------------------- */
+/* ---- a back end that keeps what it is handed, then draws it --------------------------------------------------- */
 
 typedef struct capture {
     sgl_backend base;
@@ -114,8 +114,15 @@ typedef struct capture {
     sgl_draw_state st;
 } capture;
 
-static int cap_triangle(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *a, const sgl_vertex *b,
-                        const sgl_vertex *c)
+static int cap_prepare(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *a, const sgl_vertex *b,
+                       const sgl_vertex *c)
+{
+    capture *k = (capture *) be;
+    return k->inner->prepare(k->inner, st, a, b, c);
+}
+
+static void cap_draw(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *a, const sgl_vertex *b,
+                     const sgl_vertex *c)
 {
     capture *k = (capture *) be;
     if (k->ntri < 16) {
@@ -125,7 +132,7 @@ static int cap_triangle(sgl_backend *be, const sgl_draw_state *st, const sgl_ver
     }
     k->ntri++;
     k->st = *st;
-    return k->inner->triangle(k->inner, st, a, b, c);
+    k->inner->draw(k->inner, st, a, b, c);
 }
 
 static void cap_line(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *a, const sgl_vertex *b, int o)
@@ -174,7 +181,8 @@ static void cap_destroy(sgl_backend *be)
 static void capture_install(capture *k, softgl_context *c)
 {
     memset(k, 0, sizeof(*k));
-    k->base.triangle = cap_triangle;
+    k->base.prepare = cap_prepare;
+    k->base.draw = cap_draw;
     k->base.line = cap_line;
     k->base.point = cap_point;
     k->base.clear = cap_clear;
@@ -528,9 +536,10 @@ static void test_area_and_clipping(void)
         glBegin(GL_TRIANGLES);
         for (k = 0; k < n; k++) {
             int k1 = (k + 1) % n;
+            double a0 = 6.2831853 * k / n, a1 = 6.2831853 * k1 / n;
             glVertex2f(120.37f, 119.81f);
-            glVertex2f((float) (120 + 100.3 * cos(6.2831853 * k / n)), (float) (120 + 100.3 * sin(6.2831853 * k / n)));
-            glVertex2f((float) (120 + 100.3 * cos(6.2831853 * k1 / n)), (float) (120 + 100.3 * sin(6.2831853 * k1 / n)));
+            glVertex2f((float) (120 + 100.3 * cos(a0)), (float) (120 + 100.3 * sin(a0)));
+            glVertex2f((float) (120 + 100.3 * cos(a1)), (float) (120 + 100.3 * sin(a1)));
         }
         glEnd();
         b = totals(c).px;
@@ -1108,6 +1117,645 @@ static void test_errors(void)
     CHECK(softgl_current() == NULL, "destroying the current context leaves none current");
 }
 
+/* ---- drawing --------------------------------------------------------------------------------------------------- */
+
+/* An 8-bit value as the RGB565 buffer keeps it: 5 or 6 bits, read back by bit replication */
+static int q5(int v)
+{
+    return ((v >> 3) << 3) | (v >> 5);
+}
+
+static int q6(int v)
+{
+    return ((v >> 2) << 2) | (v >> 6);
+}
+
+/* x / 255 rounded, the rasteriser's rule, worked out independently */
+static int round255(int x)
+{
+    return (2 * x + 255) / 510;
+}
+
+/* Pixel (x, y) as glReadPixels gives it, y from the bottom */
+static void read_px(int x, int y, unsigned char *rgb)
+{
+    unsigned char b[4];
+    glReadPixels(x, y, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, b);
+    rgb[0] = b[0];
+    rgb[1] = b[1];
+    rgb[2] = b[2];
+}
+
+static int px_is(int x, int y, int r, int g, int b)
+{
+    unsigned char c[3];
+    read_px(x, y, c);
+    return c[0] == q5(r) && c[1] == q6(g) && c[2] == q5(b);
+}
+
+/* A deterministic sequence for jittered meshes */
+static unsigned lcg_state = 12345u;
+static float jitter(void)
+{
+    lcg_state = lcg_state * 1103515245u + 12345u;
+    return (float) ((lcg_state >> 16) & 0x7FFF) / 32768.0f;
+}
+
+/* Every pixel of the viewport's colour with additive drawing of 32 per pass: how many were touched once, more than
+   once, and not at all */
+static void coverage(int w, int h, int *once, int *more, int *none)
+{
+    static unsigned char buf[64 * 64 * 4];
+    int i;
+    *once = *more = *none = 0;
+    glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, buf);
+    for (i = 0; i < w * h; i++) {
+        int v = buf[3 * i];
+        if (v == 0)
+            ++*none;
+        else if (v == q5(32))
+            ++*once;
+        else
+            ++*more;
+    }
+}
+
+static void test_fill_rule(void)
+{
+    softgl_context *c = new_ctx(64, 64);
+    float vx[9][9], vy[9][9];
+    int i, j, once, more, none;
+    ortho_pixels(64, 64);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glColor3f(32.0f / 255.0f, 32.0f / 255.0f, 32.0f / 255.0f);
+
+    glClear(GL_COLOR_BUFFER_BIT);
+    quad_ccw(0, 0, 64, 64);
+    coverage(64, 64, &once, &more, &none);
+    CHECK(once == 4096 && more == 0 && none == 0, "a quad over the viewport: each of 4096 pixels written once");
+
+    /* a mesh of jittered vertices, some on pixel centres and pixel edges, diagonals both ways */
+    for (i = 0; i <= 8; i++) {
+        for (j = 0; j <= 8; j++) {
+            float x = (float) (j * 8), y = (float) (i * 8);
+            if (j > 0 && j < 8)
+                x += (i + j) % 3 == 0 ? 0.5f : (i + j) % 3 == 1 ? 0.0f : 3.0f * jitter() - 1.5f;
+            if (i > 0 && i < 8)
+                y += (i * j) % 4 == 0 ? 0.5f : 3.0f * jitter() - 1.5f;
+            vx[i][j] = x;
+            vy[i][j] = y;
+        }
+    }
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_TRIANGLES);
+#define MESH(a, b) glVertex2f(vx[a][b], vy[a][b])
+    for (i = 0; i < 8; i++) {
+        for (j = 0; j < 8; j++) {
+            if ((i + j) & 1) {
+                MESH(i, j); MESH(i, j + 1); MESH(i + 1, j + 1);
+                MESH(i, j); MESH(i + 1, j + 1); MESH(i + 1, j);
+            } else {
+                MESH(i, j); MESH(i, j + 1); MESH(i + 1, j);
+                MESH(i, j + 1); MESH(i + 1, j + 1); MESH(i + 1, j);
+            }
+        }
+    }
+#undef MESH
+    glEnd();
+    coverage(64, 64, &once, &more, &none);
+    CHECK(once == 4096 && more == 0 && none == 0,
+          "128 jittered triangles sharing edges: every pixel once (%d once, %d more, %d none)", once, more, none);
+
+    /* a fan round a point off the pixel grid, out past the viewport on every side */
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_TRIANGLE_FAN);
+    glVertex2f(31.3f, 33.7f);
+    for (i = 0; i <= 24; i++) {
+        double a = 6.283185307179586 * (i % 24) / 24.0;
+        glVertex2f((float) (31.3 + 60.0 * cos(a)), (float) (33.7 + 60.0 * sin(a)));
+    }
+    glEnd();
+    coverage(64, 64, &once, &more, &none);
+    CHECK(once == 4096 && more == 0 && none == 0,
+          "a fan of 24 clipped triangles over the viewport: every pixel once (%d once, %d more, %d none)", once, more,
+          none);
+    softgl_destroy(c);
+}
+
+static void test_depth(void)
+{
+    softgl_context *c = new_ctx(16, 16);
+    ortho_pixels(16, 16); /* glOrtho's near -1 and far 1: depth = (1 - z) / 2 */
+    glEnable(GL_DEPTH_TEST);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+#define QUAD_Z(z)                                                                                                    \
+    glBegin(GL_QUADS);                                                                                               \
+    glVertex3f(0, 0, z);                                                                                             \
+    glVertex3f(16, 0, z);                                                                                            \
+    glVertex3f(16, 16, z);                                                                                           \
+    glVertex3f(0, 16, z);                                                                                            \
+    glEnd()
+    glColor3f(1, 0, 0);
+    QUAD_Z(0.0f);
+    CHECK(px_is(8, 8, 255, 0, 0), "a quad over the cleared depth buffer is drawn");
+    glColor3f(0, 1, 0);
+    QUAD_Z(-0.5f);
+    CHECK(px_is(8, 8, 255, 0, 0), "one behind it is not");
+    QUAD_Z(0.0f);
+    CHECK(px_is(8, 8, 255, 0, 0), "one at the same depth is not: the test is 'less'");
+    glColor3f(0, 0, 1);
+    QUAD_Z(0.5f);
+    CHECK(px_is(8, 8, 0, 0, 255), "one in front is");
+    glDepthMask(GL_FALSE);
+    glColor3f(1, 1, 1);
+    QUAD_Z(0.6f);
+    CHECK(px_is(8, 8, 255, 255, 255), "with the depth mask off it is drawn...");
+    glDepthMask(GL_TRUE);
+    glColor3f(1, 1, 0);
+    QUAD_Z(0.55f);
+    CHECK(px_is(8, 8, 255, 255, 0), "...and the depth it would have written is not there");
+    glDisable(GL_DEPTH_TEST);
+    glColor3f(0, 1, 1);
+    QUAD_Z(-0.9f);
+    CHECK(px_is(8, 8, 0, 255, 255), "with the test off a quad far behind is drawn");
+    glEnable(GL_DEPTH_TEST);
+    glColor3f(1, 0, 1);
+    QUAD_Z(0.0f);
+    CHECK(px_is(8, 8, 0, 255, 255), "and wrote no depth either: a quad behind the depth left before still fails");
+    /* lines test depth too */
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glColor3f(1, 0, 0);
+    QUAD_Z(0.0f);
+    glColor3f(0, 1, 0);
+    glBegin(GL_LINES);
+    glVertex3f(0, 4.5f, -0.5f); glVertex3f(16, 4.5f, -0.5f);
+    glVertex3f(0, 8.5f, 0.5f); glVertex3f(16, 8.5f, 0.5f);
+    glEnd();
+    CHECK(px_is(8, 4, 255, 0, 0) && px_is(8, 8, 0, 255, 0), "a line behind the quad is hidden, one in front shows");
+
+    /* polygon offset: the same plane drawn again, pushed back or pulled forward */
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glColor3f(1, 0, 0);
+    QUAD_Z(0.0f);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(1, 1);
+    glColor3f(0, 1, 0);
+    QUAD_Z(0.0f);
+    CHECK(px_is(8, 8, 255, 0, 0), "glPolygonOffset(1, 1): the same plane again is pushed back and hidden");
+    glPolygonOffset(-1, -1);
+    glColor3f(0, 0, 1);
+    QUAD_Z(0.0f);
+    CHECK(px_is(8, 8, 0, 0, 255), "glPolygonOffset(-1, -1): pulled forward, it shows");
+    glDisable(GL_POLYGON_OFFSET_FILL);
+#undef QUAD_Z
+    softgl_destroy(c);
+}
+
+static void test_blend(void)
+{
+    static const struct {
+        GLenum src, dst;
+        const char *name;
+    } pairs[] = {
+        {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, "GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA"},
+        {GL_SRC_ALPHA, GL_ONE, "GL_SRC_ALPHA, GL_ONE"},
+        {GL_ONE, GL_ONE, "GL_ONE, GL_ONE"},
+        {SGL_DST_COLOR, SGL_ZERO, "GL_DST_COLOR, GL_ZERO (the generic path)"},
+        {SGL_ZERO, SGL_ONE_MINUS_SRC_COLOR, "GL_ZERO, GL_ONE_MINUS_SRC_COLOR (the generic path)"},
+    };
+    softgl_context *c = new_ctx(8, 8);
+    const int s[4] = {100, 60, 20, 96}; /* the source colour, alpha 96: no sum saturates */
+    const int bg[3] = {60, 160, 220};    /* the background as cleared */
+    int i, k;
+    ortho_pixels(8, 8);
+    glEnable(GL_BLEND);
+    for (i = 0; i < (int) (sizeof(pairs) / sizeof(pairs[0])); i++) {
+        int d[3], e[3];
+        d[0] = q5(bg[0]);
+        d[1] = q6(bg[1]);
+        d[2] = q5(bg[2]);
+        for (k = 0; k < 3; k++) {
+            int v = 0, sf = 0, df = 0;
+            switch (i) {
+            case 0: sf = s[3]; df = 255 - s[3]; break;
+            case 1: sf = s[3]; df = 255; break;
+            case 2: sf = 255; df = 255; break;
+            case 3: sf = d[k]; df = 0; break;
+            default: sf = 0; df = 255 - s[k]; break;
+            }
+            /* the rasteriser's rules: each product rounded once over its sum, saturated */
+            if (i == 1)
+                v = d[k] + round255(s[k] * sf);
+            else if (i == 2)
+                v = s[k] + d[k];
+            else
+                v = round255(s[k] * sf + d[k] * df);
+            e[k] = v > 255 ? 255 : v;
+        }
+        glClearColor(bg[0] / 255.0f, bg[1] / 255.0f, bg[2] / 255.0f, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glBlendFunc(pairs[i].src, pairs[i].dst);
+        glColor4f(s[0] / 255.0f, s[1] / 255.0f, s[2] / 255.0f, s[3] / 255.0f);
+        quad_ccw(0, 0, 8, 8);
+        {
+            unsigned char got[3];
+            read_px(4, 4, got);
+            CHECK(got[0] == q5(e[0]) && got[1] == q6(e[1]) && got[2] == q5(e[2]),
+                  "blend %s: %d %d %d, worked out %d %d %d", pairs[i].name, got[0], got[1], got[2], q5(e[0]),
+                  q6(e[1]), q5(e[2]));
+        }
+    }
+    /* an opaque fragment through GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA: the source exactly */
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glClearColor(1, 1, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glColor4f(10 / 255.0f, 20 / 255.0f, 30 / 255.0f, 1);
+    quad_ccw(0, 0, 8, 8);
+    CHECK(px_is(4, 4, 10, 20, 30), "an opaque fragment blended by its alpha: the fragment as it is");
+    softgl_destroy(c);
+}
+
+/* A texture of w x h texels where texel (x, y) is red x * rs, green y * gs */
+static void coded_texture(int w, int h, int rs, int gs, GLenum filter, GLenum wrap)
+{
+    static unsigned char texels[64 * 64 * 4];
+    int x, y;
+    for (y = 0; y < h; y++) {
+        for (x = 0; x < w; x++) {
+            unsigned char *p = texels + 4 * (y * w + x);
+            p[0] = (unsigned char) (x * rs);
+            p[1] = (unsigned char) (y * gs);
+            p[2] = 128;
+            p[3] = 255;
+        }
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (GLint) filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (GLint) filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (GLint) wrap);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (GLint) wrap);
+}
+
+static void textured_quad(float x0, float y0, float x1, float y1, float s0, float t0, float s1, float t1)
+{
+    glBegin(GL_QUADS);
+    glTexCoord2f(s0, t0); glVertex2f(x0, y0);
+    glTexCoord2f(s1, t0); glVertex2f(x1, y0);
+    glTexCoord2f(s1, t1); glVertex2f(x1, y1);
+    glTexCoord2f(s0, t1); glVertex2f(x0, y1);
+    glEnd();
+}
+
+static void test_sampling(void)
+{
+    softgl_context *c = new_ctx(16, 16);
+    GLuint tex;
+    int x, y, ok;
+    ortho_pixels(16, 16);
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+
+    coded_texture(4, 4, 64, 64, GL_NEAREST, GL_REPEAT);
+    glClear(GL_COLOR_BUFFER_BIT);
+    textured_quad(0, 0, 4, 4, 0, 0, 1, 1);
+    for (ok = 1, y = 0; y < 4; y++)
+        for (x = 0; x < 4; x++)
+            ok &= px_is(x, y, x * 64, y * 64, 128);
+    CHECK(ok, "nearest, a texel per pixel: each pixel centre at a texel centre gets that texel (t = 0 the first row)");
+
+    glClear(GL_COLOR_BUFFER_BIT);
+    textured_quad(0, 0, 8, 1, -1, 0, 1, 0.25f);
+    for (ok = 1, x = 0; x < 8; x++)
+        ok &= px_is(x, 0, (x & 3) * 64, 0, 128);
+    CHECK(ok, "GL_REPEAT from s = -1 to 1: the texture twice");
+
+    coded_texture(4, 4, 64, 64, GL_NEAREST, GL_CLAMP_TO_EDGE);
+    glClear(GL_COLOR_BUFFER_BIT);
+    textured_quad(0, 0, 8, 1, -0.5f, 0, 1.5f, 0.25f);
+    for (ok = 1, x = 0; x < 8; x++)
+        ok &= px_is(x, 0, (x < 2 ? 0 : x > 5 ? 3 : x - 2) * 64, 0, 128);
+    CHECK(ok, "GL_CLAMP_TO_EDGE from s = -0.5 to 1.5: the edge texels repeated beyond the edges");
+
+    coded_texture(4, 4, 64, 64, GL_NEAREST, GL_CLAMP);
+    glClear(GL_COLOR_BUFFER_BIT);
+    textured_quad(0, 0, 8, 1, -0.5f, 0, 1.5f, 0.25f);
+    for (ok = 1, x = 0; x < 8; x++)
+        ok &= px_is(x, 0, (x < 2 ? 0 : x > 5 ? 3 : x - 2) * 64, 0, 128);
+    CHECK(ok, "GL_CLAMP with nearest filtering: as clamping to the edge");
+
+    /* bilinear on a 2 x 1 texture, black and (200, 100, 40), across 8 pixels */
+    {
+        unsigned char two[8] = {0, 0, 0, 255, 200, 100, 40, 255};
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, two);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glClear(GL_COLOR_BUFFER_BIT);
+        textured_quad(0, 0, 8, 1, 0, 0, 1, 1);
+        for (ok = 1, x = 0; x < 8; x++) {
+            /* the texel coordinate of the pixel's centre, less half a texel, clamped to the two texels */
+            double u = (x + 0.5) / 4.0 - 0.5, f = u < 0 ? 0 : u > 1 ? 1 : u;
+            unsigned char got[3];
+            read_px(x, 0, got);
+            ok &= abs(got[0] - q5((int) (200 * f + 0.5))) <= 8 && abs(got[1] - q6((int) (100 * f + 0.5))) <= 4;
+        }
+        CHECK(ok, "GL_LINEAR: texel centres at +0.5, the edge texel beyond them with GL_CLAMP_TO_EDGE");
+
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+        glClear(GL_COLOR_BUFFER_BIT);
+        textured_quad(0, 0, 8, 1, 0, 0, 1, 1);
+        {
+            unsigned char last[3];
+            read_px(7, 0, last);
+            /* the last pixel: s = 15/16, its footprint 62.5% the last texel and 37.5% the border beyond it, where
+               clamping to the edge would give the texel alone */
+            CHECK(abs(last[0] - q5(125)) <= 8,
+                  "GL_CLAMP with GL_LINEAR: the border (transparent black) blended in at the edge (%d, about %d)",
+                  last[0], q5(125));
+        }
+    }
+
+    /* modulate and decal */
+    {
+        unsigned char half[4] = {200, 100, 50, 128};
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, half);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glColor4f(100 / 255.0f, 200 / 255.0f, 255 / 255.0f, 1);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        glClear(GL_COLOR_BUFFER_BIT);
+        textured_quad(0, 0, 4, 4, 0, 0, 1, 1);
+        CHECK(px_is(1, 1, round255(100 * 200), round255(200 * 100), round255(255 * 50)),
+              "GL_MODULATE: the vertex colour times the texel");
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+        glClear(GL_COLOR_BUFFER_BIT);
+        textured_quad(0, 0, 4, 4, 0, 0, 1, 1);
+        CHECK(px_is(1, 1, round255(100 * 127 + 200 * 128), round255(200 * 127 + 100 * 128),
+                    round255(255 * 127 + 50 * 128)),
+              "GL_DECAL: the texel over the vertex colour by the texel's alpha");
+    }
+    glDeleteTextures(1, &tex);
+    softgl_destroy(c);
+}
+
+/* A receding floor textured with coded texels, against the texel each pixel's ray meets */
+static void test_perspective(void)
+{
+    softgl_context *c = new_ctx(64, 64);
+    GLuint tex;
+    int x, y, inside = 0, exact = 0, near1 = 0;
+    glViewport(0, 0, 64, 64);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glFrustum(-1, 1, -1, 1, 1, 10);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    coded_texture(32, 64, 8, 4, GL_NEAREST, GL_REPEAT);
+    glClear(GL_COLOR_BUFFER_BIT);
+    /* the floor y = -1 from z = -1.5 to -9, x from -10 to 10: s across, t along */
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0); glVertex3f(-10, -1, -9);
+    glTexCoord2f(0, 1); glVertex3f(-10, -1, -1.5f);
+    glTexCoord2f(1, 1); glVertex3f(10, -1, -1.5f);
+    glTexCoord2f(1, 0); glVertex3f(10, -1, -9);
+    glEnd();
+    for (y = 0; y < 64; y++) {
+        for (x = 0; x < 64; x++) {
+            double nx = (x + 0.5) / 32.0 - 1.0, ny = (y + 0.5) / 32.0 - 1.0, X, Z, s, t;
+            int ex, ey, gx, gy;
+            unsigned char got[3];
+            if (ny >= 0.0)
+                continue;
+            X = -nx / ny;
+            Z = 1.0 / ny;
+            if (Z > -1.5 || Z < -9.0 || X < -10.0 || X > 10.0)
+                continue;
+            /* keep away from the quad's own edges, where coverage and not sampling decides */
+            if (Z > -1.6 || Z < -8.9 || X < -9.9 || X > 9.9)
+                continue;
+            s = (X + 10.0) / 20.0;
+            t = (Z + 9.0) / 7.5;
+            ex = (int) floor(s * 32.0);
+            ey = (int) floor(t * 64.0);
+            read_px(x, y, got);
+            gx = got[0] >> 3;
+            gy = got[1] >> 2;
+            inside++;
+            exact += gx == ex && gy == ey;
+            near1 += abs(gx - ex) <= 1 && abs(gy - ey) <= 1;
+        }
+    }
+    CHECK(inside > 500 && near1 == inside && exact * 10 >= inside * 9,
+          "a receding floor: of %d pixels, %d sample the texel their ray meets, all within one", inside, exact);
+    glDeleteTextures(1, &tex);
+
+    /* A wall at an angle, from (-2, -2) to (2, -4) in x and z, red from 255 at its near end to 0 at its far end:
+       along a row the wall's parameter is u = (nx + 1) / (2 - nx) for the pixel's x in -1..1, the red 255 (1 - u).
+       Interpolated linearly across the screen it would be off by up to 42; the divide every 8 pixels leaves about 4
+       (565 truncation adds up to 7) */
+    {
+        int worst = 0, checked = 0, persp_vs_linear = 0;
+        glDisable(GL_TEXTURE_2D);
+        glShadeModel(GL_SMOOTH);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glBegin(GL_QUADS);
+        glColor3f(1, 0, 0); glVertex3f(-2, -1, -2);
+        glColor3f(0, 0, 0); glVertex3f(2, -1, -4);
+        glColor3f(0, 0, 0); glVertex3f(2, 1, -4);
+        glColor3f(1, 0, 0); glVertex3f(-2, 1, -2);
+        glEnd();
+        for (y = 26; y < 38; y++) {
+            for (x = 0; x < 64; x++) {
+                double nx = (x + 0.5) / 32.0 - 1.0, u = (nx + 1.0) / (2.0 - nx);
+                double want = 255.0 * (1.0 - u), linear = 255.0 * (1.0 - (nx + 1.0) / 1.5);
+                unsigned char got[3];
+                int d;
+                if (nx < -0.95 || nx > 0.45)
+                    continue;
+                read_px(x, y, got);
+                d = abs(got[0] - q5((int) (want + 0.5)));
+                worst = d > worst ? d : worst;
+                checked++;
+                if (fabs(want - linear) > (double) persp_vs_linear)
+                    persp_vs_linear = (int) fabs(want - linear);
+            }
+        }
+        CHECK(checked > 400 && worst <= 11 && persp_vs_linear > 30,
+              "colour along a wall at an angle: perspective correct within %d of 255 at %d pixels (linear "
+              "interpolation would be %d off)", worst, checked, persp_vs_linear);
+    }
+    softgl_destroy(c);
+}
+
+/* The colour lighting gives a triangle's first vertex, from the capturing back end */
+static float lit_red(capture *k)
+{
+    return k->ntri ? k->tri[k->ntri - 1][0].r : -1.0f;
+}
+
+static void lit_triangle(float nz, int ccw)
+{
+    float n[3] = {0.0f, 0.0f, 1.0f};
+    n[2] = nz;
+    glNormal3fv(n);
+    glBegin(GL_TRIANGLES);
+    glVertex3f(1, 0, -3);
+    if (ccw) {
+        glVertex3f(2, 0, -3);
+        glVertex3f(1, 1, -3);
+    } else {
+        glVertex3f(1, 1, -3);
+        glVertex3f(2, 0, -3);
+    }
+    glEnd();
+}
+
+static void test_lighting(void)
+{
+    softgl_context *c = new_ctx(64, 64);
+    capture k;
+    float pos[4], col[4], amb[4] = {0.2f, 0.2f, 0.2f, 1.0f};
+    double e;
+    capture_install(&k, c);
+    glViewport(0, 0, 64, 64);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(-4, 4, -4, 4, 1, 10);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+
+    /* the defaults: light 0 white along +z, material ambient 0.2, diffuse 0.8, the model's ambient 0.2 */
+    lit_triangle(1.0f, 1);
+    e = 0.2 * 0.2 + 1.0 * 0.8;
+    CHECK(fabs(lit_red(&k) - e * 255.0) < 0.05, "directional light head on: 0.2 x 0.2 + 0.8 = %.4f (%.2f)", e,
+          lit_red(&k) / 255.0);
+
+    pos[0] = 0; pos[1] = 1; pos[2] = 1; pos[3] = 0;
+    glLightfv(GL_LIGHT0, GL_POSITION, pos);
+    lit_triangle(1.0f, 1);
+    e = 0.04 + 0.8 * sqrt(0.5);
+    CHECK(fabs(lit_red(&k) - e * 255.0) < 0.05, "directional light at 45 degrees: 0.04 + 0.8 cos 45 = %.4f", e);
+
+    col[0] = col[1] = col[2] = 1.0f;
+    col[3] = 1.0f;
+    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, col);
+    glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 4);
+    col[0] = col[1] = col[2] = 0.25f;
+    glLightfv(GL_LIGHT0, GL_SPECULAR, col);
+    lit_triangle(1.0f, 1);
+    /* the half vector between the light (0, .707, .707) and the eye (0, 0, 1): (0, .3827, .9239) */
+    e = 0.04 + 0.8 * sqrt(0.5) + 0.25 * pow(0.92387953251128674, 4.0);
+    CHECK(fabs(lit_red(&k) - e * 255.0) < 0.1, "with specular, shininess 4: %.4f", e);
+    col[0] = col[1] = col[2] = 0.0f;
+    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, col);
+
+    /* a positional light 2 above the eye-space origin; the vertex at (1, 0, -3): towards the light (-1, 0, 5) */
+    pos[0] = 0; pos[1] = 0; pos[2] = 2; pos[3] = 1;
+    glLightfv(GL_LIGHT0, GL_POSITION, pos);
+    lit_triangle(1.0f, 1);
+    e = 0.04 + 0.8 * 5.0 / sqrt(26.0);
+    CHECK(fabs(lit_red(&k) - e * 255.0) < 0.05, "positional light: 0.04 + 0.8 x 5 / sqrt(26) = %.4f", e);
+
+    /* placed through the modelview matrix of the moment it is set */
+    glPushMatrix();
+    glTranslatef(1, 0, 0);
+    pos[0] = 0; pos[1] = 0; pos[2] = 2; pos[3] = 1;
+    glLightfv(GL_LIGHT0, GL_POSITION, pos);
+    glPopMatrix();
+    lit_triangle(1.0f, 1);
+    e = 0.04 + 0.8 * 5.0 / 5.0;
+    CHECK(fabs(lit_red(&k) - e * 255.0) < 0.05, "a light set under a translation stays where it was put: %.4f", e);
+    pos[0] = 0; pos[1] = 0; pos[2] = 1; pos[3] = 0;
+    glLightfv(GL_LIGHT0, GL_POSITION, pos);
+
+    /* the back of a triangle: one-sided lighting lights it as the front, two-sided with the normal turned round */
+    lit_triangle(1.0f, 0);
+    CHECK(fabs(lit_red(&k) - 0.84 * 255.0) < 0.05, "one-sided: a back face lit as the front");
+    glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, 1);
+    lit_triangle(1.0f, 0);
+    CHECK(fabs(lit_red(&k) - 0.04 * 255.0) < 0.05, "two-sided: a back face facing away from the light, ambient only");
+    glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, 0);
+
+    /* normals through the inverse transpose: scaled by 2 they shrink to half, unless GL_NORMALIZE */
+    glPushMatrix();
+    glScalef(2, 2, 2);
+    glBegin(GL_TRIANGLES);
+    glNormal3fv(pos);
+    glVertex3f(0.5f, 0, -1.5f);
+    glVertex3f(1, 0, -1.5f);
+    glVertex3f(0.5f, 0.5f, -1.5f);
+    glEnd();
+    CHECK(fabs(lit_red(&k) - (0.04 + 0.4) * 255.0) < 0.05, "scaled by 2 without GL_NORMALIZE: the normal at half");
+    glEnable(GL_NORMALIZE);
+    glBegin(GL_TRIANGLES);
+    glVertex3f(0.5f, 0, -1.5f);
+    glVertex3f(1, 0, -1.5f);
+    glVertex3f(0.5f, 0.5f, -1.5f);
+    glEnd();
+    CHECK(fabs(lit_red(&k) - 0.84 * 255.0) < 0.05, "with GL_NORMALIZE: a unit normal again");
+    glDisable(GL_NORMALIZE);
+    glPopMatrix();
+
+    /* colour material: ambient and diffuse from the vertex colour */
+    glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+    glEnable(GL_COLOR_MATERIAL);
+    glColor3f(0.5f, 0.25f, 1.0f);
+    lit_triangle(1.0f, 1);
+    CHECK(fabs(k.tri[k.ntri - 1][0].r - 0.6 * 255.0) < 0.05 && fabs(k.tri[k.ntri - 1][0].g - 0.3 * 255.0) < 0.05 &&
+              k.tri[k.ntri - 1][0].b == 255.0f,
+          "GL_COLOR_MATERIAL: 0.2 x colour + colour, clamped");
+    glDisable(GL_COLOR_MATERIAL);
+
+    /* the light model's ambient and the light's own ambient */
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, amb);
+    amb[0] = amb[1] = amb[2] = 0.5f;
+    glLightfv(GL_LIGHT0, GL_AMBIENT, amb);
+    col[0] = col[1] = col[2] = 0.5f;
+    glMaterialfv(GL_FRONT, GL_AMBIENT, col);
+    lit_triangle(1.0f, 1);
+    CHECK(fabs(lit_red(&k) - (0.2 * 0.5 + 0.5 * 0.5 + 1.0 * 0.5) * 255.0) < 0.05,
+          "ambient light, and the material the colour material left: 0.1 + 0.25 + 0.5 (its diffuse the colour's)");
+    capture_remove(&k, c);
+    softgl_destroy(c);
+}
+
+static void test_read_pixels(void)
+{
+    softgl_context *c = new_ctx(4, 3);
+    unsigned char buf[3 * 4 * 4];
+    ortho_pixels(4, 3);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glColor3f(132 / 255.0f, 130 / 255.0f, 8 / 255.0f); /* values RGB565 keeps exactly */
+    quad_ccw(0, 2, 4, 3); /* the top row */
+    glColor3f(0, 0, 1);
+    quad_ccw(3, 0, 4, 1); /* the bottom right pixel */
+    memset(buf, 0xAA, sizeof(buf));
+    glReadPixels(0, 0, 4, 3, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+    CHECK(buf[0] == 0 && buf[3] == 255 && buf[12] == 0 && buf[14] == 255 && buf[32] == 132 && buf[33] == 130 &&
+              buf[34] == 8 && buf[47] == 255,
+          "glReadPixels GL_RGBA: rows from the bottom up, the drawn colours exact, alpha 255");
+    glPixelStorei(SGL_PACK_ALIGNMENT, 4);
+    memset(buf, 0xAA, sizeof(buf));
+    glReadPixels(1, 0, 3, 2, GL_RGB, GL_UNSIGNED_BYTE, buf);
+    CHECK(buf[6] == 0 && buf[8] == 255 && buf[9] == 0xAA && buf[12] == 0 && buf[20] == 0 && buf[21] == 0xAA,
+          "glReadPixels GL_RGB of 3 pixels at x 1: rows 12 bytes apart, the blue pixel last in the first");
+    softgl_destroy(c);
+}
+
 int main(void)
 {
     test_matrices();
@@ -1123,6 +1771,13 @@ int main(void)
     test_state_keys();
     test_textures();
     test_errors();
+    test_fill_rule();
+    test_depth();
+    test_blend();
+    test_sampling();
+    test_perspective();
+    test_lighting();
+    test_read_pixels();
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

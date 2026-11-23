@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Sun, 22 Nov 2026 18:38:59 -0500
+Subject: [PATCH] A screenshot's file is closed
+
+writePixmapToPng() left every file it wrote open: its last bytes only
+reached the disk when the program ended normally.
+---
+ src/video/screenshot.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/video/screenshot.c b/src/video/screenshot.c
+index 7dbff38..ca06ee2 100644
+--- a/src/video/screenshot.c
++++ b/src/video/screenshot.c
+@@ -76,6 +76,7 @@ static int writePixmapToPng(screenshot_info_t *screenshot, char *fname) {
+   png_write_image(png_ptr, row_ptrs);
+   png_write_end(png_ptr, info_ptr);
+   png_destroy_write_struct(&png_ptr, &info_ptr); 
++  fclose(fp);
+   
+   free(row_ptrs);
+   return 0;

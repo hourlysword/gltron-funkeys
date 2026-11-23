@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Sun, 22 Nov 2026 16:51:38 -0500
+Subject: [PATCH] Scripted input, for tests
+
+GLTRON_SCRIPT names a text file of timed key presses, one per line:
+"<ms> key <key>" (pressed and released), "<ms> down <key>",
+"<ms> up <key>" and "<ms> quit", the time counted from the main loop's
+first turn. The main loop turns each into an SDL key event, so menus and
+play react as they do to real keys. The game's own screenshot key (f12)
+makes a walk through the menus a set of pictures.
+---
+ nebu/base/system.c | 129 +++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 129 insertions(+)
+
+diff --git a/nebu/base/system.c b/nebu/base/system.c
+index 07a75e7..3926511 100644
+--- a/nebu/base/system.c
++++ b/nebu/base/system.c
+@@ -1,7 +1,10 @@
+ #include "base/nebu_system.h"
+ 
+ #include "SDL.h"
++#include <ctype.h>
+ #include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ 
+ Callbacks *current = 0;
+ static int return_code = -1;
+@@ -18,11 +21,137 @@ unsigned int SystemGetElapsedTime() {
+   return SDL_GetTicks();
+ }
+ 
++/* Scripted input, for tests. GLTRON_SCRIPT names a text file of lines
++   "<ms> <action> [<key>]", in order of time; <ms> counts from the main
++   loop's first turn. The actions: "key" (the key pressed and released),
++   "down", "up", and "quit". <key> is an SDL key number, a single character,
++   or one of up, down, left, right, return, escape, space, f1 ... f12 (f12 is
++   the game's own screenshot key). The keys arrive as SDL events, like real
++   ones. Lines that do not start with a number are comments. */
++
++enum { SCRIPT_KEY, SCRIPT_DOWN, SCRIPT_UP, SCRIPT_QUIT };
++#define SCRIPT_MAX 512
++
++static struct {
++  unsigned int ms;
++  int action;
++  int key;
++} script[SCRIPT_MAX];
++static int scriptCount = -1; /* -1: not looked for yet */
++static int scriptNext = 0;
++static unsigned int scriptStart;
++
++static int scriptKey(const char *name) {
++  static const struct {
++    const char *name;
++    int key;
++  } names[] = {
++    { "up", SDLK_UP }, { "down", SDLK_DOWN },
++    { "left", SDLK_LEFT }, { "right", SDLK_RIGHT },
++    { "return", SDLK_RETURN }, { "escape", SDLK_ESCAPE },
++    { "space", SDLK_SPACE }
++  };
++  unsigned int i;
++
++  if(isdigit((unsigned char) name[0]))
++    return atoi(name);
++  if(name[0] != 0 && name[1] == 0)
++    return (unsigned char) name[0];
++  if(name[0] == 'f' && isdigit((unsigned char) name[1]))
++    return SDLK_F1 + atoi(name + 1) - 1;
++  for(i = 0; i < sizeof(names) / sizeof(names[0]); i++)
++    if(strcmp(name, names[i].name) == 0)
++      return names[i].key;
++  fprintf(stderr, "[script] unknown key '%s'\n", name);
++  return 0;
++}
++
++static void scriptLoad(void) {
++  const char *path = getenv("GLTRON_SCRIPT");
++  FILE *f;
++  char line[128];
++
++  scriptCount = 0;
++  scriptStart = SDL_GetTicks();
++  if(path == NULL)
++    return;
++  f = fopen(path, "r");
++  if(f == NULL) {
++    fprintf(stderr, "[script] can't open %s\n", path);
++    return;
++  }
++  while(scriptCount < SCRIPT_MAX && fgets(line, sizeof(line), f) != NULL) {
++    char action[16], key[16];
++    unsigned int ms;
++    int n;
++
++    key[0] = 0;
++    n = sscanf(line, "%u %15s %15s", &ms, action, key);
++    if(n < 2)
++      continue;
++    script[scriptCount].ms = ms;
++    script[scriptCount].key = n > 2 ? scriptKey(key) : 0;
++    if(strcmp(action, "key") == 0)
++      script[scriptCount].action = SCRIPT_KEY;
++    else if(strcmp(action, "down") == 0)
++      script[scriptCount].action = SCRIPT_DOWN;
++    else if(strcmp(action, "up") == 0)
++      script[scriptCount].action = SCRIPT_UP;
++    else if(strcmp(action, "quit") == 0)
++      script[scriptCount].action = SCRIPT_QUIT;
++    else {
++      fprintf(stderr, "[script] unknown action '%s'\n", action);
++      continue;
++    }
++    scriptCount++;
++  }
++  fclose(f);
++  fprintf(stderr, "[script] %d steps from %s\n", scriptCount, path);
++}
++
++static void scriptSend(int type, int key) {
++  SDL_Event event;
++
++  memset(&event, 0, sizeof(event));
++  event.type = type;
++  event.key.state = type == SDL_KEYDOWN ? SDL_PRESSED : SDL_RELEASED;
++  event.key.keysym.sym = (SDLKey) key;
++  SDL_PushEvent(&event);
++}
++
++static void scriptStep(void) {
++  unsigned int now;
++
++  if(scriptCount < 0)
++    scriptLoad();
++  now = SDL_GetTicks() - scriptStart;
++  while(scriptNext < scriptCount && script[scriptNext].ms <= now) {
++    int key = script[scriptNext].key;
++    switch(script[scriptNext].action) {
++    case SCRIPT_KEY:
++      scriptSend(SDL_KEYDOWN, key);
++      scriptSend(SDL_KEYUP, key);
++      break;
++    case SCRIPT_DOWN:
++      scriptSend(SDL_KEYDOWN, key);
++      break;
++    case SCRIPT_UP:
++      scriptSend(SDL_KEYUP, key);
++      break;
++    case SCRIPT_QUIT:
++      SystemExit();
++      exit(0);
++    }
++    scriptNext++;
++  }
++}
++
+ int SystemMainLoop() {
+   SDL_Event event;
+   
+ 	return_code = -1;
+   while(return_code == -1) {
++    scriptStep();
+     while(SDL_PollEvent(&event) && current) {
+ 			switch(event.type) {
+ 			case SDL_KEYDOWN:

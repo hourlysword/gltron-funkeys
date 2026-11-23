@@ -103,7 +103,7 @@ void sgl_textures_free(struct softgl_context *c);
 /* Calls fn for every texture object (the default one, name 0, included), in no particular order */
 void sgl_textures_each(const struct softgl_context *c, void (*fn)(const sgl_texture *t, void *arg), void *arg);
 
-/* ---- lighting state (kept for the lighting stage; nothing is lit yet) ------------------------------------------- */
+/* ---- lighting ------------------------------------------------------------------------------------------------- */
 
 typedef struct sgl_light {
     float ambient[4], diffuse[4], specular[4];
@@ -118,6 +118,39 @@ typedef struct sgl_material {
     float shininess;
 } sgl_material;
 
+/* One enabled light as the vertices of a draw call see it (light.c) */
+typedef struct sgl_lit_light {
+    int positional;
+    float pos[3];             /* positional: where it is; directional: the unit vector towards it */
+    float half[3];            /* directional, viewer at infinity: the unit half vector, the same for every vertex */
+    float att[3];             /* attenuation (positional lights) */
+    int spot;                 /* a spot light: cutoff under 180 degrees */
+    float spot_dir[3], spot_cos, spot_exp;
+    float amb[3], dif[3], spe[3];          /* the light's colours */
+    float amb_m[2][3], dif_m[2][3], spe_m[2][3]; /* the same times the material of each side (not tracked ones) */
+} sgl_lit_light;
+
+/* Lighting worked out once per draw call: what does not change from one vertex to the next (light.c) */
+typedef struct sgl_lighting {
+    int valid;                /* made for the current lighting state... */
+    unsigned mv_serial;       /* ...and modelview matrix */
+    int n;                    /* enabled lights */
+    sgl_lit_light light[SGL_MAX_LIGHTS];
+    float mv[16];             /* the modelview matrix */
+    float nm[9];              /* the inverse transpose of its upper 3x3, row by row: normals to eye space */
+    int normalize, two_side, local_viewer;
+    int track[2];             /* per side: the SGL_TRACK_* material colours that follow the vertex colour */
+    float scene[2][3];        /* per side: emission + the light model's ambient times the material's (untracked) */
+    float shininess[2], alpha[2];
+    float model_ambient[3];
+    const sgl_material *mat[2];
+} sgl_lighting;
+
+#define SGL_TRACK_AMBIENT 1
+#define SGL_TRACK_DIFFUSE 2
+#define SGL_TRACK_SPECULAR 4
+#define SGL_TRACK_EMISSION 8
+
 /* ---- vertices ------------------------------------------------------------------------------------------------- */
 
 /* A client vertex array (glVertexPointer and the others) */
@@ -129,13 +162,26 @@ typedef struct sgl_array {
     const unsigned char *ptr;
 } sgl_array;
 
-/* A vertex after the vertex stage, in clip space, as primitive assembly and clipping use it */
+/* A vertex after the vertex stage, in clip space, as primitive assembly and clipping use it. The vertex stage only
+   places it; what depends on the side it is seen from or is needed only for drawing (lighting, the fog coordinate, the
+   window position) is worked out when a primitive that uses it is drawn, and kept here for the next one. */
 typedef struct sgl_cvert {
     float x, y, z, w;        /* clip coordinates */
-    float col[4];            /* colour, RGBA as given (the lit colour once lighting is done); clamped later */
-    float s, t;              /* texture coordinates */
     unsigned clip;           /* SGL_CLIP_* planes the vertex is outside of */
+    unsigned flags;          /* SGL_CV_*: what is worked out below */
+    float obj[4];            /* object position */
+    float nrm[3];            /* object normal */
+    float col[4];            /* colour, RGBA as given (or, with SGL_CV_FINAL, the colour to draw with); unclamped */
+    float s, t;              /* texture coordinates */
+    float win[4];            /* window x, y (downwards), z and 1/w (SGL_CV_WIN) */
+    float lit[2][4];         /* the lit colour seen from the front and from the back (SGL_CV_LIT) */
+    float fogc;              /* the fog coordinate, |z| in eye space (SGL_CV_FOG) */
 } sgl_cvert;
+
+#define SGL_CV_WIN 0x01      /* win is set */
+#define SGL_CV_LIT 0x02      /* lit[0] is set; SGL_CV_LIT << 1: lit[1] */
+#define SGL_CV_FOG 0x08      /* fogc is set */
+#define SGL_CV_FINAL 0x10    /* col is the colour to draw with (a vertex made by clipping) */
 
 #define SGL_CLIP_LEFT 0x01   /* x < -w */
 #define SGL_CLIP_RIGHT 0x02  /* x > w */
@@ -187,6 +233,7 @@ struct softgl_context {
     int light_model_local_viewer, light_model_two_side;
     sgl_material material[2];   /* front, back */
     GLenum color_material_face, color_material_mode;
+    sgl_lighting lighting_setup; /* rebuilt per draw call when the lighting state or the modelview changed */
 
     /* matrices */
     GLenum matrix_mode;
@@ -195,6 +242,7 @@ struct softgl_context {
     int modelview_depth, projection_depth; /* entries in use, 1 at least */
     float mvp[16];              /* projection * modelview */
     int mvp_dirty;
+    unsigned mv_serial;         /* changes with the modelview matrix */
 
     /* current vertex attributes */
     float color[4], normal[3], texcoord[2];
@@ -229,7 +277,7 @@ struct softgl_context {
     int clip_cap[2];
     sgl_vertex *win;
     int win_cap;
-    const sgl_cvert **poly;     /* the vertices of a GL_POLYGON */
+    sgl_cvert **poly;           /* the vertices of a GL_POLYGON */
     int poly_cap;
 
     /* the draw state handed to the back end, rebuilt when draw_dirty */
@@ -262,6 +310,14 @@ void sgl_light_init(struct softgl_context *c);
 /* Material tracking of the current colour under GL_COLOR_MATERIAL (light.c) */
 void sgl_color_material_apply(struct softgl_context *c);
 
+/* The lighting state changed: the per-draw lighting set-up is to be made again */
+#define SGL_LIGHT_DIRTY(c) ((c)->lighting_setup.valid = 0)
+
+/* Lighting for a draw call: brings c->lighting_setup up to date (light.c) */
+const sgl_lighting *sgl_light_begin(struct softgl_context *c);
+/* Lights one vertex for one side (0 front, 1 back) into v->lit[side], as OpenGL 1.x's fixed function does */
+void sgl_light_vertex(const sgl_lighting *L, sgl_cvert *v, int side);
+
 /* ---- matrices (matrix.c) -------------------------------------------------------------------------------------- */
 
 /* r = a * b, column-major 4x4 (r may not be a or b) */
@@ -282,8 +338,9 @@ void sgl_vertex_stage(struct softgl_context *c, const float *pos, const float *c
                       sgl_cvert *out);
 
 /* Assembles and draws the primitives of one draw call: 'mode' over n positions, the k-th vertex being
-   verts[idx ? idx[k] : k]. nxf: the vertices that went through the vertex stage for it (statistics). */
-void sgl_draw_prims(struct softgl_context *c, GLenum mode, const sgl_cvert *verts, const int *idx, int n, int nxf);
+   verts[idx ? idx[k] : k]. nxf: the vertices that went through the vertex stage for it (statistics). The vertices
+   keep what is worked out for them while they are drawn (lighting, window positions). */
+void sgl_draw_prims(struct softgl_context *c, GLenum mode, sgl_cvert *verts, const int *idx, int n, int nxf);
 
 /* A buffer of 'size'-byte elements holding at least 'need' of them: buf itself when it is large enough (its capacity
    in *cap), else buf reallocated with *cap updated. NULL when out of memory, buf then left as it was. */
@@ -307,10 +364,12 @@ typedef struct sgl_stats_row {
     unsigned px;                /* pixels covered by the triangles drawn, inside the viewport (clears: cleared) */
     unsigned rows;              /* pixel rows the triangles drawn span, summed */
     unsigned px_cut;            /* pixel centres of those triangles outside the viewport, not counted in px */
+    unsigned z_tested;          /* pixels of triangles, lines and points that went through the depth test */
+    unsigned z_passed;          /* those that passed it */
     unsigned hist_tris[SGL_HIST_BUCKETS]; /* triangles handed to the rasteriser (after clipping) by area */
     unsigned hist_px[SGL_HIST_BUCKETS];   /* and the pixels they cover */
     unsigned lines;             /* lines handed to the rasteriser */
-    double line_px;             /* their length in pixels (the larger of the x and y extents) */
+    double line_px;             /* their pixels */
     unsigned points;            /* points handed to the rasteriser */
     unsigned point_px;          /* their pixels inside the viewport */
 } sgl_stats_row;

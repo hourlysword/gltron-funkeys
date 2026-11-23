@@ -4,7 +4,8 @@
  *
  * Every vertex goes through the vertex stage once: in immediate mode when glVertex is called, for glDrawElements once
  * per vertex the call refers to however many times it does. The vertex stage transforms the position to clip space
- * and computes the outcode; lighting will take its place in it, which is why it is handed the normal already.
+ * and computes the outcode, and keeps the vertex's object position, normal, colour and texture coordinates: lighting
+ * and the rest are done later, only for vertices of primitives that are drawn (prim.c).
  */
 #include <string.h>
 
@@ -19,11 +20,18 @@ void sgl_vertex_stage(struct softgl_context *c, const float *pos, const float *c
     float z = m[2] * pos[0] + m[6] * pos[1] + m[10] * pos[2] + m[14] * pos[3];
     float w = m[3] * pos[0] + m[7] * pos[1] + m[11] * pos[2] + m[15] * pos[3];
     unsigned clip = 0;
-    (void) nrm; /* used once vertices are lit */
     out->x = x;
     out->y = y;
     out->z = z;
     out->w = w;
+    out->flags = 0;
+    out->obj[0] = pos[0];
+    out->obj[1] = pos[1];
+    out->obj[2] = pos[2];
+    out->obj[3] = pos[3];
+    out->nrm[0] = nrm[0];
+    out->nrm[1] = nrm[1];
+    out->nrm[2] = nrm[2];
     out->col[0] = col[0];
     out->col[1] = col[1];
     out->col[2] = col[2];

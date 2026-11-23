@@ -26,11 +26,14 @@ and, for clears, the buffers cleared. The counters:
   px           pixels covered by those, inside the viewport (clears: pixels cleared)
   rows         pixel rows those span, summed
   px_cut       pixel centres of those outside the viewport, not in px (0 unless something is wrong)
+  z_tested     pixels of triangles, lines and points that went through the depth test
+  z_passed     those of them that passed it (both 0 when the game ran with SOFTGL_DRAW=0, counting only)
   hB_tris/px   triangles handed to the rasteriser after clipping, and their pixels, by area: h0 under 1 pixel,
                h1 1-4, h2 4-16, h3 16-64, h4 64-256, h5 256-1024, h6 over 1024
-  lines        lines handed to the rasteriser; line_px their length in pixels (the larger of the x and y extents)
-  points       points handed to the rasteriser; point_px their pixels inside the viewport
-For outline rows (poly_mode line) prims counts triangles: those not outside or culled were drawn as lines.
+  lines        lines handed to the rasteriser; line_px their pixels inside the picture
+  points       points handed to the rasteriser; point_px their pixels inside the picture
+For outline rows (poly_mode line) prims counts triangles: those not outside or culled were drawn as lines. Files
+written before softgl drew have no z_tested and z_passed; they read as 0.
 
 The estimate uses the costs below, measured on the console in my other FunKey S projects with a plain-C rasteriser
 (no NEON), and is only as good as the mapping of each key to one of three measured pipelines (see pipeline()).
@@ -65,7 +68,8 @@ KEY_FIELDS = ("prim", "vp_x", "vp_y", "vp_w", "vp_h", "tex", "env", "tex_alpha",
               "lighting", "shade", "fog", "offset", "cull", "poly_mode", "buffers")
 BUCKETS = ("<1", "1-4", "4-16", "16-64", "64-256", "256-1k", ">1k")
 COUNTERS = ("draws", "verts", "prims", "tri_outside", "tri_culled", "tri_clipped", "tri_empty", "tri_drawn", "px",
-            "rows", "px_cut") + tuple(f"h{b}_{k}" for b in range(len(BUCKETS)) for k in ("tris", "px")) + (
+            "rows", "px_cut", "z_tested", "z_passed") + tuple(
+            f"h{b}_{k}" for b in range(len(BUCKETS)) for k in ("tris", "px")) + (
             "lines", "line_px", "points", "point_px")
 SHORT_BLEND = {"zero": "0", "one": "1", "src_alpha": "sa", "one_minus_src_alpha": "1-sa", "dst_alpha": "da",
                "one_minus_dst_alpha": "1-da", "src_color": "sc", "one_minus_src_color": "1-sc", "dst_color": "dc",
@@ -138,7 +142,8 @@ def describe(key, textures):
     else:
         src, dst = k["blend"].split("/")
         parts.append(f"blend {SHORT_BLEND.get(src, src)},{SHORT_BLEND.get(dst, dst)}")
-    parts.append("z " + ("test" if k["depth_test"] == "1" else "-") + "/" + ("write" if k["depth_write"] == "1" else "-"))
+    parts.append("z " + ("test" if k["depth_test"] == "1" else "-") + "/" +
+                 ("write" if k["depth_write"] == "1" else "-"))
     if k["lighting"] == "1":
         parts.append("lit")
     if k["shade"] == "flat":
@@ -195,7 +200,7 @@ def main():
                 continue
             frames.add(frame)
             key = tuple(r[k] for k in KEY_FIELDS)
-            rows[(frame, key)] = {c: float(r[c]) for c in COUNTERS}
+            rows[(frame, key)] = {c: float(r.get(c) or 0) for c in COUNTERS}
     if not frames:
         sys.exit("gl-stats: no frames in range")
     frames = sorted(frames)
@@ -229,7 +234,8 @@ def main():
              ("triangles outside", "tri_outside"), ("triangles culled", "tri_culled"),
              ("triangles clipped", "tri_clipped"), ("triangles empty", "tri_empty"),
              ("triangles drawn", "tri_drawn"), ("triangle pixels", "px"), ("triangle rows", "rows"),
-             ("lines", "lines"), ("line pixels", "line_px"), ("points", "points")]
+             ("lines", "lines"), ("line pixels", "line_px"), ("points", "points"), ("point pixels", "point_px"),
+             ("pixels depth-tested", "z_tested"), ("depth test passed", "z_passed")]
     print(f"  {'':24}{'mean':>12}{'p95':>12}{'max':>12}")
     for label, name in lines:
         vals = [per_frame[fr][name] for fr in frames]
@@ -243,6 +249,20 @@ def main():
     cut = sum(per_frame[fr]["px_cut"] for fr in frames)
     if cut:
         print(f"  warning: {fmt(cut)} pixel centres fell outside their viewport")
+    tested = sum(per_frame[fr]["z_tested"] for fr in frames)
+    passed = sum(per_frame[fr]["z_passed"] for fr in frames)
+    covered = sum(per_frame[fr]["px"] + per_frame[fr]["line_px"] + per_frame[fr]["point_px"] for fr in frames)
+    cleared = sum(clear_px.values())
+    if tested:
+        print(f"  depth test: {100.0 * passed / tested:.1f}% of the pixels tested pass, "
+              f"{100.0 * (tested - passed) / tested:.1f}% fail; {100.0 * tested / covered:.1f}% of the pixels "
+              "covered are tested")
+    else:
+        print("  depth test: no pixel tested (statistics without drawing, SOFTGL_DRAW=0)")
+    if cleared:
+        written = covered - (tested - passed)
+        print(f"  per pixel cleared: {covered / cleared:.2f} pixels covered, {written / cleared:.2f} written "
+              "(covered less those failing the depth test)")
     print()
 
     # ---- per state key -----------------------------------------------------------------------------------------
@@ -260,6 +280,8 @@ def main():
         print(f"  #{i} {describe(key, textures)}")
         cells = [f"{name} {fmt(totals[key][name])}/{fmt(totals[key][name] / n)}/{fmt(maxima[key][name])}"
                  for name in main_counters if totals[key][name]]
+        if totals[key]["z_tested"]:
+            cells.append(f"depth pass {100.0 * totals[key]['z_passed'] / totals[key]['z_tested']:.1f}%")
         for j in range(0, len(cells), 4):
             print("      " + "   ".join(cells[j:j + 4]))
     print()
@@ -289,6 +311,9 @@ def main():
         print(f"    {p:8}" + "".join(f"{v:7.1f}" for v in COST_US[p]))
     print("  lines and points as triangles of their pixel count (not measured); empty, culled and outside triangles")
     print("  through their vertices only")
+    if tested:
+        print(f"  measured in this run: {100.0 * (tested - passed) / tested:.1f}% of the depth-tested pixels fail "
+              "(the costs above assume about half)")
     ms = [est_frame[fr] / 1000.0 for fr in frames]
     print(f"  per frame: mean {sum(ms) / n:.2f} ms, 95th percentile {percentile(ms, 95):.2f} ms, "
           f"maximum {max(ms):.2f} ms")

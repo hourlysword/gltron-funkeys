@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * The interface between softgl's front end and its back end, the part that consumes primitives.
+ * The interface between softgl's front end and its back end, the part that turns primitives into pixels.
  *
- * The front end does everything up to rasterising: OpenGL's state, the vertex stage, primitive assembly, clipping
- * against the view volume, culling, glPolygonMode, flat shading, the perspective divide and the viewport transform.
- * It then hands each filled triangle, line and point to the back end in window space, with the draw state it is to be
- * drawn with. The first back end (count.c) counts what each primitive would cost; a rasteriser takes its place later.
+ * The front end does everything up to rasterising: OpenGL's state, the vertex stage with lighting, primitive
+ * assembly, clipping against the view volume, culling, glPolygonMode, flat shading, the perspective divide and the
+ * viewport transform. It hands each filled triangle, line and point to the back end in window space, with the draw
+ * state it is to be drawn with. A triangle goes in two steps: prepare() sees only its position and says whether it
+ * covers a pixel centre; only then does the front end light its vertices and work out their other values for
+ * draw(). The back end (raster.c) draws into an RGB565 colour buffer and a 16-bit depth buffer, and counts what it
+ * does for the statistics.
  *
  * Window space (sgl_vertex):
  *   x, y    pixels of the framebuffer, x to the right and y DOWNWARDS: row 0 is the top row, as rows are in memory.
@@ -16,9 +19,11 @@
  *   z       window depth, 0 at the near plane and 1 at the far plane (OpenGL's default depth range, the only one)
  *   iw      1 / w, w being the clip-space w (always positive after clipping)
  *   s, t    the texture coordinates times iw: interpolate s, t and iw linearly in window space and divide
- *   r..a    the colour, 0..255, clamped; under GL_FLAT every vertex of a primitive carries the provoking vertex's
- * Primitives are clipped to the view volume, so their vertices lie inside the viewport (up to rounding): a back end
- * still clips its spans to the draw state's viewport rectangle. Triangles come in either winding (culling is done).
+ *   r..a    the colour, 0..255, clamped; lit when lighting is on; under GL_FLAT every vertex of a primitive carries
+ *           the provoking vertex's colour
+ *   f       the fog coordinate (the eye-space distance |z_eye|) times iw, when fog is on; 0 otherwise
+ * Primitives are clipped to the view volume, so their vertices lie inside the viewport (up to rounding): the back end
+ * still clips to the draw state's viewport rectangle. Triangles come in either winding (culling is done).
  */
 #ifndef SGL_BACKEND_H
 #define SGL_BACKEND_H
@@ -34,6 +39,7 @@ typedef struct sgl_vertex {
     float iw;
     float s, t;
     float r, g, b, a;
+    float f;
 } sgl_vertex;
 
 /* What a primitive is drawn as: the first part of the state key */
@@ -88,7 +94,7 @@ typedef struct sgl_key {
 } sgl_key;
 
 /* The state a primitive is drawn with. Rebuilt by the front end whenever the context's state changes, and then
-   'version' changes, so that a back end can cache what it derives from it (a span function, say). */
+   'version' changes, so that a back end can cache what it derives from it (its span function, say). */
 typedef struct sgl_draw_state {
     unsigned version;
     const struct softgl_context *ctx; /* the whole of OpenGL's state, read-only (sgl_internal.h) */
@@ -119,9 +125,13 @@ typedef struct sgl_draw_state {
 
 typedef struct sgl_backend sgl_backend;
 struct sgl_backend {
-    /* A filled triangle. Returns nonzero when it covers at least one pixel centre inside the viewport. */
-    int (*triangle)(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *v0, const sgl_vertex *v1,
-                    const sgl_vertex *v2);
+    /* A filled triangle's first step: from its vertices' x and y alone, whether it covers a pixel centre inside the
+       viewport (nonzero) or none. The back end keeps what it worked out for draw(). */
+    int (*prepare)(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *v0, const sgl_vertex *v1,
+                   const sgl_vertex *v2);
+    /* The triangle prepare() last accepted, its vertices now complete (the same positions, in the same order). */
+    void (*draw)(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *v0, const sgl_vertex *v1,
+                 const sgl_vertex *v2);
     /* A line one pixel wide. outline: an edge of a polygon drawn under glPolygonMode(..., GL_LINE). */
     void (*line)(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *v0, const sgl_vertex *v1, int outline);
     /* A point st->point_size pixels across, centred on the vertex. */
@@ -131,12 +141,13 @@ struct sgl_backend {
     void (*clear)(sgl_backend *be, const sgl_draw_state *st, GLbitfield buffers, const float color[4], float depth);
     /* The frame is complete (softgl_end_frame). */
     void (*end_frame)(sgl_backend *be);
-    /* The finished picture for softgl_picture(), RGB565, row 0 at the top; NULL when the back end draws none. */
+    /* The colour buffer: RGB565, row 0 at the top, rows *pitch bytes apart; NULL when the back end draws none. */
     const unsigned short *(*picture)(sgl_backend *be, int *pitch);
     void (*destroy)(sgl_backend *be);
 };
 
-/* The back end of this stage: counts, draws nothing (count.c) */
-sgl_backend *sgl_count_backend_create(void);
+/* The back end: draws into its own colour and depth buffers of the context's size, or, with draw set to 0 (the
+   environment variable SOFTGL_DRAW=0), only walks the primitives to count them (raster.c). NULL when out of memory. */
+sgl_backend *sgl_raster_create(int width, int height, int draw);
 
 #endif

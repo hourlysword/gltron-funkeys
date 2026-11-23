@@ -44,6 +44,7 @@ void sgl_error(struct softgl_context *c, GLenum error, const char *where)
 softgl_context *softgl_create(int width, int height)
 {
     struct softgl_context *c;
+    const char *draw = getenv("SOFTGL_DRAW");
     if (width < 1 || height < 1 || width > SOFTGL_MAX_SIZE || height > SOFTGL_MAX_SIZE)
         return NULL;
     c = (struct softgl_context *) calloc(1, sizeof(*c));
@@ -52,7 +53,7 @@ softgl_context *softgl_create(int width, int height)
     c->width = width;
     c->height = height;
     c->tex_default = (sgl_texture *) calloc(1, sizeof(sgl_texture));
-    c->backend = sgl_count_backend_create();
+    c->backend = sgl_raster_create(width, height, !(draw && *draw == '0'));
     if (!c->tex_default || !c->backend) {
         free(c->tex_default);
         if (c->backend)
@@ -273,18 +274,17 @@ void glGetIntegerv(GLenum pname, GLint *params)
     }
 }
 
-/* Reads back pixels: the colour buffer once there is one. While the back end only counts, the pixels read are
-   black, laid out as OpenGL lays them out (rows from the bottom up, each starting at a multiple of the pack
-   alignment). */
+/* Reads back pixels from the colour buffer as OpenGL lays them out: rows from the bottom up, each starting at a
+   multiple of the pack alignment, 8-bit channels from RGB565 by bit replication, alpha 255 (there is no alpha
+   buffer). Pixels outside the framebuffer, and all of them when nothing is drawn (SOFTGL_DRAW=0), read as 0. */
 void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLvoid *pixels)
 {
     size_t bpp, row, stride;
-    int i;
+    int i, j, pitch = 0;
     unsigned char *p = (unsigned char *) pixels;
+    const unsigned short *pic;
     SGL_CONTEXT(c);
     SGL_OUTSIDE_BEGIN(c, "glReadPixels");
-    (void) x;
-    (void) y;
     if (width < 0 || height < 0) {
         sgl_error(c, SGL_INVALID_VALUE, "glReadPixels");
         return;
@@ -296,6 +296,24 @@ void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format
     bpp = format == GL_RGB ? 3 : 4;
     row = bpp * (size_t) width;
     stride = (row + (size_t) c->pack_alignment - 1) / (size_t) c->pack_alignment * (size_t) c->pack_alignment;
-    for (i = 0; i < height; i++)
-        memset(p + stride * (size_t) i, 0, row);
+    pic = c->backend->picture(c->backend, &pitch);
+    for (i = 0; i < height; i++) {
+        unsigned char *d = p + stride * (size_t) i;
+        int gy = y + i, ry = c->height - 1 - gy; /* OpenGL's row gy is the picture's row ry */
+        memset(d, 0, row);
+        if (!pic || ry < 0 || ry >= c->height)
+            continue;
+        for (j = 0; j < width; j++) {
+            int gx = x + j;
+            unsigned v;
+            if (gx < 0 || gx >= c->width)
+                continue;
+            v = pic[(size_t) ry * (size_t) (pitch / 2) + (size_t) gx];
+            d[j * bpp] = (unsigned char) ((((v >> 8) & 0xF8) | (v >> 13)));
+            d[j * bpp + 1] = (unsigned char) ((((v >> 3) & 0xFC) | ((v >> 9) & 0x03)));
+            d[j * bpp + 2] = (unsigned char) ((((v << 3) & 0xF8) | ((v >> 2) & 0x07)));
+            if (bpp == 4)
+                d[j * bpp + 3] = 255;
+        }
+    }
 }

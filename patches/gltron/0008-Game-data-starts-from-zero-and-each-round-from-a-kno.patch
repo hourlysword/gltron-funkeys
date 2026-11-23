@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Sun, 22 Nov 2026 18:38:59 -0500
+Subject: [PATCH] Game data starts from zero, and each round from a known state
+
+The players' data, the computer players' and the cycles' drawing state
+came from malloc() and several fields were read before anything set
+them:
+
+- the time of a computer player's last turn, which decides whether it
+  may turn now: with whatever malloc() returned, the same seed could
+  play two different games;
+- the time of a cycle's last turn, which leans the model, hides the
+  player's own cycle in the cockpit view and turns the camera;
+- the wheel animation's time and state;
+- which players are playing, read by resetVideoData() before
+  resetPlayerData() had set it for the round, and by the first
+  changeDisplay() before any round.
+
+All of it is now allocated zeroed, the two times and the wheel are set
+again at the start of every round (they used to carry over from the
+round before), and the players are reset before the video data that
+depends on them.
+---
+ src/game/engine.c | 8 +++++---
+ src/video/video.c | 4 +++-
+ 2 files changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/src/game/engine.c b/src/game/engine.c
+index 27b3059..716d9e9 100644
+--- a/src/game/engine.c
++++ b/src/game/engine.c
+@@ -34,8 +34,8 @@ void initGameStructures(void) { /* called only once */
+   for(i = 0; i < game->players; i++) {
+ 		Player *p = game->player + i;
+ 
+-    p->ai = (AI*) malloc(sizeof(AI));
+-    p->data = (Data*) malloc(sizeof(Data));
++    p->ai = (AI*) calloc(1, sizeof(AI));
++    p->data = (Data*) calloc(1, sizeof(Data));
+     p->data->trails = (segment2*) malloc(MAX_TRAIL * sizeof(segment2));
+ 		p->data->trailOffset = 0;
+ 		p->camera = (Camera*) malloc(sizeof(Camera));
+@@ -75,6 +75,7 @@ void resetPlayerData(void) {
+ 			ai->active = AI_NONE;
+ 		}
+ 		ai->tdiff = 0;
++		ai->lasttime = 0;
+ 
+ 		/* arrange players in circle around center */
+ 
+@@ -85,6 +86,7 @@ void resetPlayerData(void) {
+ 		data->dir = trand() & 3;
+ 		/* data->dir = startdir[i]; */
+ 		data->last_dir = data->dir;
++		data->turn_time = game2->time.current - TURN_LENGTH; /* no turn under way */
+ 
+ 		/* if player is playing... */
+ 		if(ai->active != AI_NONE) {
+@@ -143,8 +145,8 @@ void initData(void) {
+ 	game2->events.next = NULL;
+ 	/* TODO: free any old events that might have gotten left */
+ 
+-  resetVideoData();
+ 	resetPlayerData();
++  resetVideoData(); /* after the players: it looks at who is playing */
+ 
+   initWalls();
+ }
+diff --git a/src/video/video.c b/src/video/video.c
+index 287b333..12086b6 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -141,7 +141,7 @@ void initVideoData(void) {
+ 		d->textures = (unsigned int*) malloc(game_textures * sizeof(unsigned int));
+ 	}
+ 
+-	gPlayerVisuals = (PlayerVisual*) malloc(MAX_PLAYERS * sizeof(PlayerVisual));
++	gPlayerVisuals = (PlayerVisual*) calloc(MAX_PLAYERS, sizeof(PlayerVisual));
+ 
+ 	loadModels();
+ 
+@@ -182,6 +182,8 @@ void resetVideoData(void) {
+ 		} else {
+ 			pV->exp_radius = EXP_RADIUS_MAX;
+ 		}
++		pV->spoke_time = 0;
++		pV->spoke_state = 0;
+ 
+   }
+ }

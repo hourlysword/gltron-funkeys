@@ -53,9 +53,9 @@ static void set_cap(struct softgl_context *c, GLenum cap, unsigned char on, cons
     case GL_CULL_FACE: c->cull_face = on; break;
     case GL_DEPTH_TEST: c->depth_test = on; break;
     case GL_FOG: c->fog = on; break;
-    case GL_LIGHTING: c->lighting = on; break;
+    case GL_LIGHTING: c->lighting = on; SGL_LIGHT_DIRTY(c); break;
     case GL_LINE_SMOOTH: c->line_smooth = on; break;
-    case GL_NORMALIZE: c->normalize = on; break;
+    case GL_NORMALIZE: c->normalize = on; SGL_LIGHT_DIRTY(c); break;
     case GL_POLYGON_OFFSET_FILL: c->polygon_offset_fill = on; break;
     case GL_STENCIL_TEST: c->stencil_test = on; break;
     case GL_TEXTURE_2D: c->texture_2d = on; break;
@@ -64,10 +64,12 @@ static void set_cap(struct softgl_context *c, GLenum cap, unsigned char on, cons
         /* the material starts tracking the current colour at once */
         if (on)
             sgl_color_material_apply(c);
+        SGL_LIGHT_DIRTY(c);
         break;
     default:
         if (cap >= GL_LIGHT0 && cap < GL_LIGHT0 + SGL_MAX_LIGHTS) {
             c->light_enabled[cap - GL_LIGHT0] = on;
+            SGL_LIGHT_DIRTY(c);
             break;
         }
         sgl_error(c, SGL_INVALID_ENUM, name);

@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Sun, 22 Nov 2026 18:38:59 -0500
+Subject: [PATCH] The sound stops before the program ends
+
+main() returned with the sound device open, so the mixer could still be
+running in its thread while exit() took the program down around it: now
+and then it jumped through a pointer that was already gone. The sound
+is now shut down first, and Audio_Quit() closes the device (which waits
+for the mixer) before it shuts down the decoders the mixer uses.
+---
+ src/audio/sound_glue.cpp | 2 +-
+ src/gltron.c             | 3 +++
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/audio/sound_glue.cpp b/src/audio/sound_glue.cpp
+index 9753f09..5b49860 100644
+--- a/src/audio/sound_glue.cpp
++++ b/src/audio/sound_glue.cpp
+@@ -194,8 +194,8 @@ extern "C" {
+ 
+   void Audio_Quit(void) {
+     SDL_PauseAudio(1);
++    SDL_CloseAudio(); /* waits for the mixer: only then can its decoders go */
+     Sound_Quit();
+-    SDL_CloseAudio();
+   }
+ 
+   void Audio_LoadMusic(char *name) {
+diff --git a/src/gltron.c b/src/gltron.c
+index aa9cf31..4f91bea 100644
+--- a/src/gltron.c
++++ b/src/gltron.c
+@@ -7,11 +7,14 @@
+ #include "game/init.h"
+ #include "filesystem/path.h"
+ #include "base/util.h"
++#include "audio/audio.h"
+ #include "SDL.h"
+ 
+ int main(int argc, const char *argv[] ) {
+ 	initSubsystems(argc, argv);
+ 	runScript(PATH_SCRIPTS, "main.lua");
++	/* the mixer must not run while the program is taken down around it */
++	Sound_shutdown();
+   return 0;
+ }
+ 

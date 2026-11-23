@@ -3,12 +3,16 @@
 # Run GLtron's built-in timedemo (one round of four computer players, fixed time steps, a fixed seed) and report its
 # frame count, its time and its state hash; optionally keep screenshots.
 #
-# usage: scripts/measure/timedemo.sh [-t target] [-s WxH] [-f frames] [-n every] [-o outdir]
+# usage: scripts/measure/timedemo.sh [-t target] [-s WxH] [-f frames] [-n every] [-o outdir] [-c setting]...
 #   -t target   the build to run (default: host-gl; see scripts/build.sh)
 #   -s WxH      window size (default: 240x240)
 #   -f frames   stop after this many frames (default: the whole round)
 #   -n every    keep a screenshot of every n-th frame, as outdir/shot-NNNN.png (NNNN: the frame's number)
 #   -o outdir   where the log and the screenshots go (default: $GFK_WORK/run/timedemo-<target>; emptied first)
+#   -c setting  one more line for the game's settings file, as the game writes them (Lua), any number of times:
+#               -c 'settings.display_type = 1' for two views, -c 'settings.softwareRendering = 1' for nearest
+#               texture filtering... (What the art pack's script sets after the settings file is read, such as
+#               video.settings.show_floor_texture, can't be set this way.)
 #
 # The state hash covers every cycle's position, direction and speed at every frame: two builds that play the same
 # game print the same hash, whatever they draw with. The time only means something without -n.
@@ -19,14 +23,15 @@
 set -euo pipefail
 source "$(dirname "$0")/../env.sh"
 
-target="host-gl"; size="240x240"; frames=""; every=""; out=""
-while getopts "t:s:f:n:o:" opt; do
+target="host-gl"; size="240x240"; frames=""; every=""; out=""; settings=()
+while getopts "t:s:f:n:o:c:" opt; do
     case "$opt" in
         t) target="$OPTARG" ;;
         s) size="$OPTARG" ;;
         f) frames="$OPTARG" ;;
         n) every="$OPTARG" ;;
         o) out="$OPTARG" ;;
+        c) settings+=("$OPTARG") ;;
         *) sed -n '2,/^set -euo/p' "$0" | sed '$d' >&2; exit 1 ;;
     esac
 done
@@ -37,7 +42,8 @@ bin="$GFK_WORK/build-$target/gltron"
 
 if [ "$target" = funkey ]; then
     prefs="$out/home/gltron"    # the console build keeps its settings in a folder of its own (scripts/build.sh)
-    run=("$GFK_QEMU_ARM" -cpu cortex-a7 -L "$GFK_FUNKEY_SYSROOT" "$bin")
+    # GFK_QEMU_PLUGIN: a QEMU plugin and its arguments, for counting instructions (scripts/measure/armprof.sh).
+    run=("$GFK_QEMU_ARM" -cpu cortex-a7 -L "$GFK_FUNKEY_SYSROOT" ${GFK_QEMU_PLUGIN:+-plugin "$GFK_QEMU_PLUGIN"} "$bin")
     export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-dummy}"
 else
     prefs="$out/home"
@@ -47,13 +53,16 @@ fi
 rm -rf "$out"
 mkdir -p "$prefs"
 # The settings file the game reads at start: just enough to pass its checks and set the window.
-cat > "$prefs/.gltronrc" <<EOF
-settings.version = 0.7
-settings.width = ${size%x*}
-settings.height = ${size#*x}
-settings.windowMode = 1
-save_completed = 1
-EOF
+{
+    echo "settings.version = 0.7"
+    echo "settings.width = ${size%x*}"
+    echo "settings.height = ${size#*x}"
+    echo "settings.windowMode = 1"
+    for setting in "${settings[@]}"; do
+        echo "$setting"
+    done
+    echo "save_completed = 1"
+} > "$prefs/.gltronrc"
 
 status=0
 env HOME="$out/home" SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-dummy}" GLTRON_TIMEDEMO=1 \

@@ -108,6 +108,7 @@ the geometry.
 * Under QEMU's user-mode emulation the FunKey build plays upstream's form of the demo differently from the PC and
   from the console itself (state `edbddbe7`: a computer player turns at another moment from the 16th frame on). The
   in-play form matches everywhere. It is the same with and without optimisation and in ARM or Thumb mode, and the PC
-  build with the console's maths code plays as the PC does, so it is the emulator, not the build. Until it is
-  understood, comparisons under QEMU use the in-play form.
+  build with the console's maths code plays as the PC does. **Closed in M2:** it was neither the emulator nor the
+  build. Upstream reads the time of a computer player's last turn before setting it, and under QEMU that memory
+  held something else. Patch 0008 ([m2-picture.md](m2-picture.md)); every build now gives `46c87f43`.
 * The engine sounds were measured with the cycles' sources playing but with no crash or recognizer sounds.

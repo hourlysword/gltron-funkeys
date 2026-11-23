@@ -19,10 +19,11 @@ option(SOFTGL_TESTS "Build softgl's unit tests" OFF)
 
 add_library(softgl STATIC
     context.c
-    count.c
     light.c
     matrix.c
     prim.c
+    raster.c
+    span.c
     state.c
     stats.c
     texture.c

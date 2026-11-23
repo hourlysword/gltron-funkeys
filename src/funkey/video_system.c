@@ -22,24 +22,34 @@ static int width, height;
 static int fullscreen;
 extern int video_initialized;
 
-/* softgl's picture (RGB565, row 0 at the top) to the surface, row by row */
+/* softgl's picture (RGB565, row 0 at the top) to the surface: copied row by row when the surface is RGB565 too, as
+   it is when SDL gives the 16 bits per pixel asked for, otherwise blitted by SDL, which converts */
 static void present(void)
 {
     int w, h, pitch, y;
     const unsigned short *picture = softgl_picture(gl, &w, &h, &pitch);
-    if (!picture || screen->format->BitsPerPixel != 16)
+    const SDL_PixelFormat *f = screen->format;
+    if (!picture)
         return;
-    if (w > screen->w)
-        w = screen->w;
-    if (h > screen->h)
-        h = screen->h;
-    if (SDL_MUSTLOCK(screen) && SDL_LockSurface(screen) < 0)
-        return;
-    for (y = 0; y < h; y++)
-        memcpy((char *) screen->pixels + (size_t) y * screen->pitch, (const char *) picture + (size_t) y * pitch,
-               (size_t) w * 2);
-    if (SDL_MUSTLOCK(screen))
-        SDL_UnlockSurface(screen);
+    if (f->BitsPerPixel == 16 && f->Rmask == 0xF800 && f->Gmask == 0x07E0 && f->Bmask == 0x001F) {
+        if (w > screen->w)
+            w = screen->w;
+        if (h > screen->h)
+            h = screen->h;
+        if (SDL_MUSTLOCK(screen) && SDL_LockSurface(screen) < 0)
+            return;
+        for (y = 0; y < h; y++)
+            memcpy((char *) screen->pixels + (size_t) y * screen->pitch, (const char *) picture + (size_t) y * pitch,
+                   (size_t) w * 2);
+        if (SDL_MUSTLOCK(screen))
+            SDL_UnlockSurface(screen);
+    } else {
+        SDL_Surface *s = SDL_CreateRGBSurfaceFrom((void *) picture, w, h, 16, pitch, 0xF800, 0x07E0, 0x001F, 0);
+        if (s) {
+            SDL_BlitSurface(s, NULL, screen, NULL);
+            SDL_FreeSurface(s);
+        }
+    }
 }
 
 void SystemSwapBuffers(void)

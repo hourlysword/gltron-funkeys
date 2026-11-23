@@ -43,6 +43,7 @@ void sgl_matrix_init(struct softgl_context *c)
     sgl_mat_identity(c->modelview[0]);
     sgl_mat_identity(c->projection[0]);
     c->mvp_dirty = 1;
+    c->mv_serial = 1;
 }
 
 const float *sgl_modelview(const struct softgl_context *c)
@@ -65,6 +66,7 @@ static float *top(struct softgl_context *c)
     c->mvp_dirty = 1;
     if (c->matrix_mode == GL_PROJECTION)
         return c->projection[c->projection_depth - 1];
+    c->mv_serial++;
     return c->modelview[c->modelview_depth - 1];
 }
 
@@ -148,6 +150,7 @@ void glPopMatrix(void)
             return;
         }
         c->modelview_depth--;
+        c->mv_serial++;
     }
     c->mvp_dirty = 1;
 }

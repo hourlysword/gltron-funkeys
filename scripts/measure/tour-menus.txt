@@ -1,0 +1,75 @@
+# A walk through the game's menus and a few seconds of play, with a screenshot (f12) of each screen, for
+# scripts/measure/play-script.sh. Keys are the PC's: arrows, return, escape. Times in ms from the first frame.
+# Entering a menu, or coming back to one, puts the cursor on its first item.
+
+# 1: the main menu
+1500 key f12
+# 2: Game
+1700 key return
+2000 key f12
+# 3: Game > Game Rules (third item)
+2200 key down
+2400 key down
+2600 key return
+2900 key f12
+3100 key escape
+# 4: Game > Game Settings (fourth item)
+3300 key down
+3500 key down
+3700 key down
+3900 key return
+4200 key f12
+4400 key escape
+# 5: Game > Configure Players (fifth item)
+4600 key down
+4800 key down
+5000 key down
+5200 key down
+5400 key return
+5700 key f12
+5900 key escape
+# 6, 7: Game > Configure Keys (sixth item) > Player 1
+6100 key down
+6300 key down
+6500 key down
+6700 key down
+6900 key down
+7100 key return
+7400 key f12
+7600 key return
+7900 key f12
+8100 key escape
+8300 key escape
+# 8: back to the main menu, then Video (second item)
+8500 key escape
+8700 key down
+8900 key return
+9200 key f12
+# 9: Video > Details (second item)
+9400 key down
+9600 key return
+9900 key f12
+10100 key escape
+10300 key escape
+# 10: Audio (third item)
+10500 key down
+10700 key down
+10900 key return
+11200 key f12
+11400 key escape
+# 11: Game > Start Game: the round waits for a key
+11600 key return
+11900 key return
+12500 key f12
+# 12-14: the round runs
+12700 key space
+14200 key f12
+15700 key f12
+18700 key f12
+# 15: paused
+18900 key space
+19300 key f12
+# 16: the menu from a running game
+19500 key escape
+19900 key f12
+20200 quit

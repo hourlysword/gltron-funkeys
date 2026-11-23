@@ -9,8 +9,9 @@
  *
  * The functions behave as OpenGL 1.x specifies, with these limits: GL_TEXTURE_2D is the only texture target, textures
  * are GL_RGB or GL_RGBA of GL_UNSIGNED_BYTE with no border, the depth test is always GL_LESS and the depth range 0..1,
- * the front face is always counter-clockwise, and the stencil state is kept but never applied. See softgl.h for the
- * library's own functions.
+ * the front face is always counter-clockwise, and the stencil state is kept but never applied. The pictures differ
+ * from OpenGL's where src/softgl/raster.c says: an RGB565 colour buffer and a 16-bit depth buffer, one mipmap level
+ * per triangle, lines and points without antialiasing. See softgl.h for the library's own functions.
  *
  * Plain C90 with no extensions needed, and C++ (the declarations are extern "C").
  */
