@@ -7,21 +7,24 @@
  * and walks the edges row by row in exact integer arithmetic: an edge's first pixel at or right of it on a row is
  * kept as a quotient and a remainder and stepped from row to row without division, so the top-left rule holds
  * exactly (a pixel whose centre is on an edge belongs to the triangle on its right, and on a flat top edge to the
- * triangle below) and two triangles sharing an edge touch each of its pixels once. It stops at the first row with a
+ * triangle below) and two triangles sharing an edge touch each of its pixels once. A triangle with no pixel centre
+ * between its leftmost and rightmost vertex is reported empty before its edges are set up; the edges' divisions are
+ * done in 32 bits where the values fit (as on every small triangle), else in 64. It stops at the first row with a
  * pixel inside the viewport: a triangle with none is reported empty before anything else is worked out for it.
- * draw() sets up planes for the values across the triangle (depth; texture coordinates and fog coordinate over w;
- * 1/w; the colour, over w too where linear interpolation would be off by half a unit or more, as on a long trail
- * whose ends differ in colour) from the snapped positions, starts each row's span from them at its first pixel's
- * centre, and hands the span to the span function (span.c), which steps in fixed point with the perspective divide
- * every 8 pixels.
+ * draw() chooses the span function first (span.c), from the draw state and the triangle (whether its fragments are
+ * all opaque, whether its colour is the same at its three vertices, whether it needs the divide), then sets up from
+ * the snapped positions only the planes of the values that function reads (depth; texture coordinates and fog
+ * coordinate over w; 1/w; the colour, over w too where linear interpolation would be off by half a unit or more, as
+ * on a long trail whose ends differ in colour), starts each row's span from them at its first pixel's centre, and
+ * hands the span to the function, which steps in fixed point with the perspective divide every 8 pixels.
  *
- * The pixel pipeline (sgl_pipe) is set up once per draw state; per triangle only the texture's level and filter,
- * whether its fragments are all opaque and whether its colour needs the divide are decided, and the span function
- * chosen for the result. The mipmap level is chosen for each span, from the texel-to-pixel ratio at its middle
- * (OpenGL picks it per pixel): the floor, a few triangles from near the camera to far away, then fades into the
- * distance as with OpenGL. GL_*_MIPMAP_LINEAR takes the nearest level instead of blending two. With
- * SOFTGL_LOD=triangle in the environment the level is chosen once per triangle, at its centroid: a logarithm per row
- * less, and far grid lines that stay sharp and sparkle.
+ * The pixel pipeline (sgl_pipe) is set up once per draw state; per triangle only the texture's level and filter and
+ * the flags above are decided. Where the filters take no mipmaps and minifying samples as magnifying does (the
+ * console's nearest filtering), the level is level 0 whatever the scale. Otherwise the mipmap level is chosen for
+ * each span, from the texel-to-pixel ratio at its middle (OpenGL picks it per pixel): the floor, a few triangles from
+ * near the camera to far away, then fades into the distance as with OpenGL. GL_*_MIPMAP_LINEAR takes the nearest
+ * level instead of blending two. With SOFTGL_LOD=triangle in the environment the level is chosen once per triangle,
+ * at its centroid: a logarithm per row less, and far grid lines that stay sharp and sparkle.
  *
  * Lines are one pixel wide, a pixel per column (or row) along the major axis at the centre of each, from the
  * start up to but not including the end; antialiasing (GL_LINE_SMOOTH) is not done. Points are squares of the
@@ -74,6 +77,7 @@ typedef struct raster {
     sgl_pipe pipe;
     unsigned pipe_version; /* the draw state the pipe was set up for */
     int lod_row;           /* the mipmap level is chosen per span (0 with SOFTGL_LOD=triangle: once per triangle) */
+    sgl_span sp;           /* the span handed to the span function: what it does not read keeps older values */
 } raster;
 
 /* ---- integer helpers ------------------------------------------------------------------------------------------- */
@@ -91,9 +95,61 @@ static int64_t ceil_div(int64_t n, int64_t d) /* d > 0 */
     return -floor_div(-n, d);
 }
 
+/* The same in 32 bits, for values that fit: a division the processor does itself (the 64-bit one is a library
+   call) */
+static inline int32_t floor_div32(int32_t n, int32_t d) /* d > 0 */
+{
+    int32_t q = n / d;
+    if (q * d > n)
+        q--;
+    return q;
+}
+
+static inline int32_t ceil_div32(int32_t n, int32_t d) /* d > 0 */
+{
+    int32_t q = n / d;
+    if (q * d < n)
+        q++;
+    return q;
+}
+
+static inline int fits32(int64_t v)
+{
+    return v > -2147483647 - 1 && v <= 2147483647;
+}
+
+/* The first pixel (column or row) whose centre is at or past v (1/SUB_ONE pixel): ceil((v - SUB_HALF) / SUB_ONE),
+   a shift where ceil_div() would divide */
+static inline int64_t first_centre(int32_t v)
+{
+    return -(((int64_t) SUB_HALF - v) >> SUB_BITS);
+}
+
+/* (int32_t) floorf(v) and (int32_t) ceilf(v) without the library call: below 2^23 the integer part converts exactly
+   and the rest is worked out inline; past it a float has no fraction, and the library is kept for what converting
+   gives there (a NaN, a value beyond 32 bits) */
+static inline int32_t floor_int(float v)
+{
+    if (v > -8388608.0f && v < 8388608.0f) {
+        const int32_t i = (int32_t) v;
+        return (float) i > v ? i - 1 : i;
+    }
+    return (int32_t) floorf(v);
+}
+
+static inline int32_t ceil_int(float v)
+{
+    if (v > -8388608.0f && v < 8388608.0f) {
+        const int32_t i = (int32_t) v;
+        return (float) i < v ? i + 1 : i;
+    }
+    return (int32_t) ceilf(v);
+}
+
+/* floor(v * SUB_ONE + 0.5): the position in 1/SUB_ONE pixel */
 static int32_t snap(float v)
 {
-    return (int32_t) floorf(v * (float) SUB_ONE + 0.5f);
+    return floor_int(v * (float) SUB_ONE + 0.5f);
 }
 
 static void edge_init(edge *e, int32_t px, int32_t py, int32_t qx, int32_t qy, int row)
@@ -102,7 +158,14 @@ static void edge_init(edge *e, int32_t px, int32_t py, int32_t qx, int32_t qy, i
     int64_t D = (int64_t) SUB_ONE * dy;
     int64_t yc = (int64_t) row * SUB_ONE + SUB_HALF;
     int64_t N = ((int64_t) px - SUB_HALF) * dy + (yc - py) * dx;
-    int64_t q = ceil_div(N, D), S = (int64_t) SUB_ONE * dx, a = floor_div(S, D);
+    int64_t S = (int64_t) SUB_ONE * dx, q, a;
+    if (fits32(N) && fits32(D) && fits32(S)) {
+        q = ceil_div32((int32_t) N, (int32_t) D);
+        a = floor_div32((int32_t) S, (int32_t) D);
+    } else {
+        q = ceil_div(N, D);
+        a = floor_div(S, D);
+    }
     e->q = (int32_t) q;
     e->r = (int32_t) (q * D - N);
     e->a = (int32_t) a;
@@ -156,8 +219,16 @@ static void pipe_state(raster *r, const sgl_draw_state *st)
     p->env = tex ? st->key.env : SGL_ENV_NONE;
     p->tex_rgba = tex && tex->level[0].internal == GL_RGBA;
     if (tex) {
+        const GLenum mn = tex->min_filter;
         p->wrap_s = wrap_mode(tex->wrap_s);
         p->wrap_t = wrap_mode(tex->wrap_t);
+        p->nearest = tex->mag_filter == GL_NEAREST &&
+                     (mn == GL_NEAREST || mn == SGL_NEAREST_MIPMAP_NEAREST || mn == SGL_NEAREST_MIPMAP_LINEAR);
+        p->tex_alpha = tex->has_alpha;
+        /* one colour everywhere: so is every sample, but for a bilinear one reaching GL_CLAMP's border */
+        p->tex_const = tex->constant &&
+                       (p->nearest || (p->wrap_s != SGL_WRAP_BORDER && p->wrap_t != SGL_WRAP_BORDER));
+        p->tex_texel = tex->constant_texel;
     }
     p->fog = SGL_FOG_NONE;
     if (st->fog) {
@@ -191,6 +262,7 @@ static void pipe_level(sgl_pipe *p, const sgl_texture *tex, float lambda)
         }
     }
     p->texels = tex->level[lv].texels;
+    p->texels565 = tex->level[lv].rgb565;
     p->tw = tex->level[lv].w;
     p->th = tex->level[lv].h;
     p->linear = f == GL_LINEAR;
@@ -229,7 +301,7 @@ static int r_prepare(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex
     raster *r = (raster *) be;
     tri *t = &r->t;
     const sgl_vertex *v[3];
-    int32_t X[3], Y[3];
+    int32_t X[3], Y[3], xmin, xmax;
     int o[3] = {0, 1, 2}, i, k, y, ys, ye, ym;
     v[0] = v0;
     v[1] = v1;
@@ -237,6 +309,17 @@ static int r_prepare(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex
     for (i = 0; i < 3; i++) {
         X[i] = snap(v[i]->x);
         Y[i] = snap(v[i]->y);
+    }
+    /* the columns whose centres are in [left, right): none, and no row has a pixel either (every row's pixels lie
+       between the edges, which lie between the leftmost and the rightmost vertex) */
+    xmin = X[0] < X[1] ? X[0] : X[1];
+    xmin = X[2] < xmin ? X[2] : xmin;
+    xmax = X[0] > X[1] ? X[0] : X[1];
+    xmax = X[2] > xmax ? X[2] : xmax;
+    {
+        const int64_t cx0 = first_centre(xmin), cx1 = first_centre(xmax);
+        if (cx0 >= cx1 || cx1 <= st->clip_x0 || cx0 >= st->clip_x1)
+            return 0;
     }
     /* top to bottom */
     if (Y[o[1]] < Y[o[0]]) { k = o[0]; o[0] = o[1]; o[1] = k; }
@@ -252,9 +335,9 @@ static int r_prepare(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex
     if (!t->area2)
         return 0;
     /* the rows whose centres are in [top, bottom) */
-    ys = (int) ceil_div((int64_t) t->Y[0] - SUB_HALF, SUB_ONE);
-    ym = (int) ceil_div((int64_t) t->Y[1] - SUB_HALF, SUB_ONE);
-    ye = (int) ceil_div((int64_t) t->Y[2] - SUB_HALF, SUB_ONE);
+    ys = (int) first_centre(t->Y[0]);
+    ym = (int) first_centre(t->Y[1]);
+    ye = (int) first_centre(t->Y[2]);
     if (ys < st->clip_y0)
         ys = st->clip_y0;
     if (ye > st->clip_y1)
@@ -360,15 +443,17 @@ static void r_draw(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *
     raster *r = (raster *) be;
     tri *t = &r->t;
     sgl_pipe *p = &r->pipe;
+    sgl_span *sp = &r->sp;
     const sgl_vertex *in[3], *a, *b, *c;
     const sgl_texture *tex = st->texture;
-    float x0f, y0f, ex1, ey1, ex2, ey2, inv;
-    plane pz, pc[4], pw = {0.0f, 0.0f, 0.0f}, ps = {0.0f, 0.0f, 0.0f}, pt = {0.0f, 0.0f, 0.0f};
-    plane ps0 = {0.0f, 0.0f, 0.0f}, pt0 = {0.0f, 0.0f, 0.0f}, pf = {0.0f, 0.0f, 0.0f};
+    float x0f, y0f, ex1, ey1, ex2, ey2, det, inv;
+    plane pz = {0.0f, 0.0f, 0.0f}, pc[4], pw = {0.0f, 0.0f, 0.0f}, ps = {0.0f, 0.0f, 0.0f};
+    plane pt = {0.0f, 0.0f, 0.0f}, ps0 = {0.0f, 0.0f, 0.0f}, pt0 = {0.0f, 0.0f, 0.0f}, pf = {0.0f, 0.0f, 0.0f};
     sgl_stats_row *row = NULL;
-    sgl_span sp;
     unsigned covered = 0, rows = 0, cut = 0, passed = 0;
-    int y, k, textured, lod_row = 0;
+    edge el, es;
+    const int long_left = t->long_left, clip_x0 = st->clip_x0, clip_x1 = st->clip_x1;
+    int y, k, textured, lod_row = 0, needs, fixed_level = 0, colour_rows, same_colour, lower;
 
     in[0] = v0;
     in[1] = v1;
@@ -378,122 +463,174 @@ static void r_draw(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *
     c = in[t->order[2]];
     pipe_state(r, st);
     textured = p->env != SGL_ENV_NONE;
-    p->persp = needs_persp(a, b, c);
+    /* (the same colour at the three vertices: needs_persp() finds no spread and says no) */
+    same_colour = a->r == b->r && b->r == c->r && a->g == b->g && b->g == c->g && a->b == b->b && b->b == c->b &&
+                  a->a == b->a && b->a == c->a;
+    p->persp = same_colour ? 0 : needs_persp(a, b, c);
 
-    /* the planes, from the snapped positions */
+    /* the planes' frame, from the snapped positions */
     x0f = (float) t->X[0] / SUB_ONE;
     y0f = (float) t->Y[0] / SUB_ONE;
     ex1 = (float) (t->X[1] - t->X[0]) / SUB_ONE;
     ey1 = (float) (t->Y[1] - t->Y[0]) / SUB_ONE;
     ex2 = (float) (t->X[2] - t->X[0]) / SUB_ONE;
     ey2 = (float) (t->Y[2] - t->Y[0]) / SUB_ONE;
-    inv = 1.0f / (ex1 * ey2 - ex2 * ey1);
-    set_plane(&pz, a->z * 65535.0f, b->z * 65535.0f, c->z * 65535.0f, ex1, ey1, ex2, ey2, inv);
-    if (p->persp) {
-        set_plane(&pc[0], a->r * a->iw, b->r * b->iw, c->r * c->iw, ex1, ey1, ex2, ey2, inv);
-        set_plane(&pc[1], a->g * a->iw, b->g * b->iw, c->g * c->iw, ex1, ey1, ex2, ey2, inv);
-        set_plane(&pc[2], a->b * a->iw, b->b * b->iw, c->b * c->iw, ex1, ey1, ex2, ey2, inv);
-        set_plane(&pc[3], a->a * a->iw, b->a * b->iw, c->a * c->iw, ex1, ey1, ex2, ey2, inv);
-    } else {
-        set_plane(&pc[0], a->r, b->r, c->r, ex1, ey1, ex2, ey2, inv);
-        set_plane(&pc[1], a->g, b->g, c->g, ex1, ey1, ex2, ey2, inv);
-        set_plane(&pc[2], a->b, b->b, c->b, ex1, ey1, ex2, ey2, inv);
-        set_plane(&pc[3], a->a, b->a, c->a, ex1, ey1, ex2, ey2, inv);
+    det = ex1 * ey2 - ex2 * ey1;
+    inv = 1.0f / det;
+
+    /* flat: the same colour at the three vertices (needs_persp() leaves persp off then) and a finite inverse, so that
+       each colour plane's gradients come to zero and every row works out its a as the colour, with no step; the
+       colour as the span function takes it */
+    p->flat = same_colour && inv - inv == 0.0f;
+    if (p->flat) {
+        const float col[4] = {a->r, a->g, a->b, a->a};
+        for (k = 0; k < 4; k++) {
+            const int32_t cf = (int32_t) clampf(col[k] * 65536.0f + 32768.0f, -1.0e9f, 1.0e9f);
+            p->rgba[k] = (cf >> 16) < 0 ? 0 : (cf >> 16) > 255 ? 255 : cf >> 16;
+            sp->c[k] = cf;
+            sp->dc[k] = 0;
+        }
     }
-    if (st->offset) {
-        /* glPolygonOffset: factor times the depth's largest slope, plus units of the 16-bit buffer's resolution */
-        float m = fabsf(pz.dx) > fabsf(pz.dy) ? fabsf(pz.dx) : fabsf(pz.dy);
-        pz.a += st->offset_factor * m + st->offset_units;
+    p->opaque = opaque(p, tex, a, b, c);
+    sgl_span_choose(p);
+    needs = p->needs;
+
+    /* only the planes the span function reads, and those choosing the texture's level needs */
+    if (needs & SGL_NEEDS_Z) {
+        set_plane(&pz, a->z * 65535.0f, b->z * 65535.0f, c->z * 65535.0f, ex1, ey1, ex2, ey2, inv);
+        if (st->offset) {
+            /* glPolygonOffset: factor times the depth's largest slope, plus units of the 16-bit buffer's resolution */
+            float m = fabsf(pz.dx) > fabsf(pz.dy) ? fabsf(pz.dx) : fabsf(pz.dy);
+            pz.a += st->offset_factor * m + st->offset_units;
+        }
+        sp->dz = (int32_t) clampf(pz.dx * 256.0f, -1.0e9f, 1.0e9f);
     }
-    if (textured || p->fog != SGL_FOG_NONE || p->persp)
-        set_plane(&pw, a->iw, b->iw, c->iw, ex1, ey1, ex2, ey2, inv);
+    colour_rows = (needs & SGL_NEEDS_CW) || ((needs & SGL_NEEDS_C) && !p->flat);
+    if (colour_rows) {
+        if (p->persp) {
+            set_plane(&pc[0], a->r * a->iw, b->r * b->iw, c->r * c->iw, ex1, ey1, ex2, ey2, inv);
+            set_plane(&pc[1], a->g * a->iw, b->g * b->iw, c->g * c->iw, ex1, ey1, ex2, ey2, inv);
+            set_plane(&pc[2], a->b * a->iw, b->b * b->iw, c->b * c->iw, ex1, ey1, ex2, ey2, inv);
+            set_plane(&pc[3], a->a * a->iw, b->a * b->iw, c->a * c->iw, ex1, ey1, ex2, ey2, inv);
+            for (k = 0; k < 4; k++)
+                sp->dcw[k] = pc[k].dx;
+        } else {
+            set_plane(&pc[0], a->r, b->r, c->r, ex1, ey1, ex2, ey2, inv);
+            set_plane(&pc[1], a->g, b->g, c->g, ex1, ey1, ex2, ey2, inv);
+            set_plane(&pc[2], a->b, b->b, c->b, ex1, ey1, ex2, ey2, inv);
+            set_plane(&pc[3], a->a, b->a, c->a, ex1, ey1, ex2, ey2, inv);
+            /* (clamped before converting: a sliver's gradient can be huge; it is never stepped then, as the sliver's
+               spans are a pixel long) */
+            for (k = 0; k < 4; k++)
+                sp->dc[k] = (int32_t) clampf(pc[k].dx * 65536.0f, -1.0e9f, 1.0e9f);
+        }
+    }
     if (textured) {
-        /* level 0's texel coordinates times 1/w; the level chosen at the centroid, or per row */
-        float px = (ex1 + ex2) / 3.0f, py = (ey1 + ey2) / 3.0f;
+        /* the level: fixed where the filters take no mipmaps and minifying samples as magnifying does (the scale
+           then changes nothing, nor do the coordinates' planes, level 0's scaled by 1); else chosen at the
+           centroid, and again per row */
+        const GLenum mn = tex->min_filter;
+        fixed_level = (mn == GL_NEAREST || mn == GL_LINEAR) && mn == tex->mag_filter;
+        if (fixed_level)
+            pipe_level(p, tex, 0.0f);
+    }
+    if ((needs & SGL_NEEDS_W) || (textured && !fixed_level))
+        set_plane(&pw, a->iw, b->iw, c->iw, ex1, ey1, ex2, ey2, inv);
+    if (textured && ((needs & SGL_NEEDS_ST) || !fixed_level)) {
+        /* level 0's texel coordinates times 1/w */
         set_plane(&ps0, a->s * tex->level[0].w, b->s * tex->level[0].w, c->s * tex->level[0].w, ex1, ey1, ex2, ey2,
                   inv);
         set_plane(&pt0, a->t * tex->level[0].h, b->t * tex->level[0].h, c->t * tex->level[0].h, ex1, ey1, ex2, ey2,
                   inv);
-        lod_row = r->lod_row && tex->level[1].texels;
-        level_planes(p, tex,
-                     lambda_at(ps0.a + ps0.dx * px + ps0.dy * py, pt0.a + pt0.dx * px + pt0.dy * py,
-                               pw.a + pw.dx * px + pw.dy * py, &ps0, &pt0, &pw),
-                     &ps0, &pt0, &ps, &pt);
+        if (fixed_level) {
+            ps = ps0;
+            pt = pt0;
+        } else {
+            float px = (ex1 + ex2) / 3.0f, py = (ey1 + ey2) / 3.0f;
+            lod_row = r->lod_row && tex->level[1].texels;
+            level_planes(p, tex,
+                         lambda_at(ps0.a + ps0.dx * px + ps0.dy * py, pt0.a + pt0.dx * px + pt0.dy * py,
+                                   pw.a + pw.dx * px + pw.dy * py, &ps0, &pt0, &pw),
+                         &ps0, &pt0, &ps, &pt);
+        }
     }
-    if (p->fog != SGL_FOG_NONE)
+    if (needs & SGL_NEEDS_W)
+        sp->diw = pw.dx;
+    if (needs & SGL_NEEDS_ST) {
+        sp->ds = ps.dx;
+        sp->dt = pt.dx;
+    }
+    if (needs & SGL_NEEDS_F) {
         set_plane(&pf, a->f, b->f, c->f, ex1, ey1, ex2, ey2, inv);
-    p->opaque = opaque(p, tex, a, b, c);
-    sgl_span_choose(p);
+        sp->df = pf.dx;
+    }
     if (st->ctx->stats)
         row = sgl_stats_row_for(st->ctx, st, SGL_PRIM_TRI, 0);
 
+    /* the walk down the rows, on copies of the edges (in registers: the span written every row cannot alias them) */
+    el = t->el;
+    es = t->es;
+    lower = t->lower;
     for (y = t->y; y < t->yend; y++) {
         int xa, xb, x0, x1;
-        if (!t->lower && y >= t->ymid) {
-            edge_init(&t->es, t->X[1], t->Y[1], t->X[2], t->Y[2], y);
-            t->lower = 1;
+        if (!lower && y >= t->ymid) {
+            edge_init(&es, t->X[1], t->Y[1], t->X[2], t->Y[2], y);
+            lower = 1;
         }
-        xa = t->long_left ? t->el.q : t->es.q;
-        xb = t->long_left ? t->es.q : t->el.q;
-        x0 = xa < st->clip_x0 ? st->clip_x0 : xa;
-        x1 = xb > st->clip_x1 ? st->clip_x1 : xb;
+        xa = long_left ? el.q : es.q;
+        xb = long_left ? es.q : el.q;
+        x0 = xa < clip_x0 ? clip_x0 : xa;
+        x1 = xb > clip_x1 ? clip_x1 : xb;
         rows++;
         if (x0 < x1) {
             covered += (unsigned) (x1 - x0);
             cut += (unsigned) ((xb - xa) - (x1 - x0));
             if (r->draw) {
-                float px = (float) x0 + 0.5f - x0f, py = (float) y + 0.5f - y0f;
-                size_t at = (size_t) y * (size_t) r->w + (size_t) x0;
-                sp.color = r->color + at;
-                sp.depth = r->depth + at;
-                sp.x = x0;
-                sp.y = y;
-                sp.n = x1 - x0;
-                sp.z = (int32_t) clampf((pz.a + pz.dx * px + pz.dy * py) * 256.0f + 128.0f, -1.0e9f, 1.0e9f);
-                sp.dz = (int32_t) clampf(pz.dx * 256.0f, -1.0e9f, 1.0e9f);
-                if (p->persp) {
-                    for (k = 0; k < 4; k++) {
-                        sp.cw[k] = pc[k].a + pc[k].dx * px + pc[k].dy * py;
-                        sp.dcw[k] = pc[k].dx;
-                    }
-                } else {
-                    /* (clamped before converting: a sliver's gradient can be huge; it is never stepped then, as the
-                       sliver's spans are a pixel long) */
-                    for (k = 0; k < 4; k++) {
-                        sp.c[k] = (int32_t) clampf((pc[k].a + pc[k].dx * px + pc[k].dy * py) * 65536.0f + 32768.0f,
-                                                   -1.0e9f, 1.0e9f);
-                        sp.dc[k] = (int32_t) clampf(pc[k].dx * 65536.0f, -1.0e9f, 1.0e9f);
+                /* each value at the span's first pixel centre, from its plane */
+                const float px = (float) x0 + 0.5f - x0f, py = (float) y + 0.5f - y0f;
+                const size_t at = (size_t) y * (size_t) r->w + (size_t) x0;
+                sp->color = r->color + at;
+                sp->depth = r->depth + at;
+                sp->x = x0;
+                sp->y = y;
+                sp->n = x1 - x0;
+                if (needs & SGL_NEEDS_Z)
+                    sp->z = (int32_t) clampf((pz.a + pz.dx * px + pz.dy * py) * 256.0f + 128.0f, -1.0e9f, 1.0e9f);
+                if (colour_rows) {
+                    if (p->persp) {
+                        for (k = 0; k < 4; k++)
+                            sp->cw[k] = pc[k].a + pc[k].dx * px + pc[k].dy * py;
+                    } else {
+                        for (k = 0; k < 4; k++)
+                            sp->c[k] = (int32_t) clampf((pc[k].a + pc[k].dx * px + pc[k].dy * py) * 65536.0f +
+                                                            32768.0f, -1.0e9f, 1.0e9f);
                     }
                 }
-                if (textured || p->fog != SGL_FOG_NONE || p->persp) {
-                    sp.iw = pw.a + pw.dx * px + pw.dy * py;
-                    sp.diw = pw.dx;
-                }
-                if (lod_row) {
+                if (needs & SGL_NEEDS_W)
+                    sp->iw = pw.a + pw.dx * px + pw.dy * py;
+                if (lod_row && (needs & SGL_NEEDS_ST)) {
                     /* the level chosen again at the middle of the span */
                     float mx = (float) (x0 + x1) * 0.5f - x0f;
                     level_planes(p, tex,
                                  lambda_at(ps0.a + ps0.dx * mx + ps0.dy * py, pt0.a + pt0.dx * mx + pt0.dy * py,
                                            pw.a + pw.dx * mx + pw.dy * py, &ps0, &pt0, &pw),
                                  &ps0, &pt0, &ps, &pt);
+                    sp->ds = ps.dx;
+                    sp->dt = pt.dx;
                 }
-                if (textured) {
-                    sp.s = ps.a + ps.dx * px + ps.dy * py;
-                    sp.ds = ps.dx;
-                    sp.t = pt.a + pt.dx * px + pt.dy * py;
-                    sp.dt = pt.dx;
+                if (needs & SGL_NEEDS_ST) {
+                    sp->s = ps.a + ps.dx * px + ps.dy * py;
+                    sp->t = pt.a + pt.dx * px + pt.dy * py;
                 }
-                if (p->fog != SGL_FOG_NONE) {
-                    sp.f = pf.a + pf.dx * px + pf.dy * py;
-                    sp.df = pf.dx;
-                }
-                passed += (unsigned) p->fn(p, &sp);
+                if (needs & SGL_NEEDS_F)
+                    sp->f = pf.a + pf.dx * px + pf.dy * py;
+                passed += (unsigned) p->fn(p, sp);
             }
         } else if (xb > xa) {
             cut += (unsigned) (xb - xa);
         }
-        edge_step(&t->el);
-        edge_step(&t->es);
+        edge_step(&el);
+        edge_step(&es);
     }
 
     if (row) {
@@ -523,6 +660,8 @@ static void pipe_single(raster *r, const sgl_draw_state *st, int opaque_alpha)
     p->opaque = opaque_alpha && (p->env == SGL_ENV_NONE || p->env == SGL_ENV_DECAL ||
                                  (p->env == SGL_ENV_MODULATE && !st->texture->has_alpha) ||
                                  (p->env == SGL_ENV_REPLACE && !p->tex_rgba));
+    p->persp = 0;
+    p->flat = 0;
     sgl_span_choose(p);
 }
 
@@ -565,17 +704,17 @@ static void r_line(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *
         float s0 = xmajor ? a->x : a->y, s1 = xmajor ? b->x : b->y;
         if (s1 > s0) {
             /* centres c with s0 <= c < s1 */
-            i0 = (int) ceilf(s0 - 0.5f);
-            i1 = (int) ceilf(s1 - 0.5f);
+            i0 = ceil_int(s0 - 0.5f);
+            i1 = ceil_int(s1 - 0.5f);
         } else {
             /* centres c with s1 < c <= s0 */
-            i0 = (int) floorf(s1 - 0.5f) + 1;
-            i1 = (int) floorf(s0 - 0.5f) + 1;
+            i0 = floor_int(s1 - 0.5f) + 1;
+            i1 = floor_int(s0 - 0.5f) + 1;
         }
         for (i = i0; i < i1; i++) {
             float t = ((float) i + 0.5f - s0) / (s1 - s0);
             float o = xmajor ? a->y + dy * t : a->x + dx * t;
-            int x = xmajor ? i : (int) floorf(o), y = xmajor ? (int) floorf(o) : i;
+            int x = xmajor ? i : floor_int(o), y = xmajor ? floor_int(o) : i;
             /* OpenGL clips lines to the view volume, not their pixels to the viewport: a line along the viewport's
                edge can light the row or column beside it, so only the framebuffer bounds them */
             if (x < 0 || x >= r->w || y < 0 || y >= r->h)
@@ -600,16 +739,16 @@ static void r_line(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *
 static void point_span(float x, int size, int *first, int *end)
 {
     if (size & 1)
-        *first = (int) floorf(x) - (size - 1) / 2;
+        *first = floor_int(x) - (size - 1) / 2;
     else
-        *first = (int) floorf(x + 0.5f) - size / 2;
+        *first = floor_int(x + 0.5f) - size / 2;
     *end = *first + size;
 }
 
 static void r_point(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *v)
 {
     raster *r = (raster *) be;
-    int size = (int) floorf(st->point_size + 0.5f), x0, x1, y0, y1, x, y, frags = 0, passed = 0;
+    int size = floor_int(st->point_size + 0.5f), x0, x1, y0, y1, x, y, frags = 0, passed = 0;
     sgl_stats_row *row = st->ctx->stats ? sgl_stats_row_for(st->ctx, st, SGL_PRIM_POINT, 0) : NULL;
     if (size < 1)
         size = 1;

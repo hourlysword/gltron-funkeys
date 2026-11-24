@@ -4,17 +4,20 @@
  *
  * Every vertex goes through the vertex stage once: in immediate mode when glVertex is called, for glDrawElements once
  * per vertex the call refers to however many times it does. The vertex stage transforms the position to clip space
- * and computes the outcode, and keeps the vertex's object position, normal, colour and texture coordinates: lighting
- * and the rest are done later, only for vertices of primitives that are drawn (prim.c).
+ * and computes the outcode, and keeps the vertex's colour and texture coordinates, and its object position and normal
+ * where lighting or fog will read them: lighting and the rest are done later, only for vertices of primitives that
+ * are drawn (prim.c). What does not change within a draw call (the matrix, the arrays' layout) is looked up once for
+ * it, glDrawElements' vertices go through the stage in one loop of their own, which keeps the matrix in registers.
  */
 #include <string.h>
 
 #include "sgl_internal.h"
 
-void sgl_vertex_stage(struct softgl_context *c, const float *pos, const float *col, const float *tex, const float *nrm,
-                      sgl_cvert *out)
+/* The vertex stage for one vertex. m: projection times modelview (sgl_mvp()); keep: the object position and normal
+   are kept too. */
+static inline void stage(const float *m, const float *pos, const float *col, const float *tex, const float *nrm,
+                         int keep, sgl_cvert *out)
 {
-    const float *m = sgl_mvp(c);
     float x = m[0] * pos[0] + m[4] * pos[1] + m[8] * pos[2] + m[12] * pos[3];
     float y = m[1] * pos[0] + m[5] * pos[1] + m[9] * pos[2] + m[13] * pos[3];
     float z = m[2] * pos[0] + m[6] * pos[1] + m[10] * pos[2] + m[14] * pos[3];
@@ -25,13 +28,15 @@ void sgl_vertex_stage(struct softgl_context *c, const float *pos, const float *c
     out->z = z;
     out->w = w;
     out->flags = 0;
-    out->obj[0] = pos[0];
-    out->obj[1] = pos[1];
-    out->obj[2] = pos[2];
-    out->obj[3] = pos[3];
-    out->nrm[0] = nrm[0];
-    out->nrm[1] = nrm[1];
-    out->nrm[2] = nrm[2];
+    if (keep) {
+        out->obj[0] = pos[0];
+        out->obj[1] = pos[1];
+        out->obj[2] = pos[2];
+        out->obj[3] = pos[3];
+        out->nrm[0] = nrm[0];
+        out->nrm[1] = nrm[1];
+        out->nrm[2] = nrm[2];
+    }
     out->col[0] = col[0];
     out->col[1] = col[1];
     out->col[2] = col[2];
@@ -45,6 +50,12 @@ void sgl_vertex_stage(struct softgl_context *c, const float *pos, const float *c
     if (z < -w) clip |= SGL_CLIP_NEAR;
     if (z > w) clip |= SGL_CLIP_FAR;
     out->clip = clip;
+}
+
+/* Whether a draw call's vertices keep their object position and normal: lighting and fog are what read them */
+static int keeps_object(const struct softgl_context *c)
+{
+    return c->lighting || c->fog;
 }
 
 static int mode_ok(GLenum mode)
@@ -70,6 +81,9 @@ void glBegin(GLenum mode)
     c->in_begin = 1;
     c->begin_mode = mode;
     c->imm_count = 0;
+    /* (neither the matrices nor lighting and fog can change before glEnd) */
+    c->imm_mvp = sgl_mvp(c);
+    c->imm_keep = keeps_object(c);
 }
 
 void glEnd(void)
@@ -102,7 +116,7 @@ static void vertex(float x, float y, float z)
     pos[1] = y;
     pos[2] = z;
     pos[3] = 1.0f;
-    sgl_vertex_stage(c, pos, c->color, c->texcoord, c->normal, &c->imm[c->imm_count++]);
+    stage(c->imm_mvp, pos, c->color, c->texcoord, c->normal, c->imm_keep, &c->imm[c->imm_count++]);
 }
 
 void glVertex2d(GLdouble x, GLdouble y) { vertex((float) x, (float) y, 0.0f); }
@@ -252,49 +266,95 @@ void glColorPointer(GLint size, GLenum type, GLsizei stride, const GLvoid *point
     set_pointer(&c->color_array, size, type, stride, pointer);
 }
 
-/* Where element i of an array starts */
-static const unsigned char *element(const sgl_array *a, int i, size_t component)
+/* An array as a draw call reads it: where element 0 starts and how far apart elements are; NULL when disabled */
+typedef struct array_view {
+    const unsigned char *ptr;
+    size_t stride;
+    int size;
+} array_view;
+
+static void view_of(const sgl_array *a, size_t component, array_view *v)
 {
-    size_t stride = a->stride ? (size_t) a->stride : (size_t) a->size * component;
-    return a->ptr + stride * (size_t) i;
+    v->ptr = a->enabled ? a->ptr : NULL;
+    v->stride = a->stride ? (size_t) a->stride : (size_t) a->size * component;
+    v->size = a->size;
 }
 
-/* Fetches vertex i of the enabled arrays (the current values for the others) and runs it through the vertex stage */
-static void array_vertex(struct softgl_context *c, int i, sgl_cvert *out)
+/* A draw call's arrays and what the vertex stage takes from it */
+typedef struct array_call {
+    float m[16];                 /* projection times modelview */
+    int keep;                    /* the object position and normal are kept */
+    array_view pos, col, tex, nrm;
+    int col_bytes;               /* the colour array holds bytes (else floats) */
+    const float *cur_col, *cur_tex, *cur_nrm; /* the current values, for the arrays disabled */
+} array_call;
+
+/* Fetches vertex i of the enabled arrays (the current values for the others): pos with w 1 where the array has no w */
+static inline void fetch(const array_call *a, int i, float *pos, float *col, float *tex, const float **normal)
 {
-    float pos[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-    float col[4], tex[2];
-    const float *nrm = c->normal;
-    const float *p = (const float *) element(&c->vertex_array, i, sizeof(float));
+    const float *nrm = a->cur_nrm;
+    const float *p = (const float *) (a->pos.ptr + a->pos.stride * (size_t) i);
     int k;
-    for (k = 0; k < c->vertex_array.size; k++)
+    pos[0] = pos[1] = pos[2] = 0.0f;
+    pos[3] = 1.0f;
+    for (k = 0; k < a->pos.size; k++)
         pos[k] = p[k];
-    if (c->color_array.enabled) {
-        if (c->color_array.type == GL_UNSIGNED_BYTE) {
-            const unsigned char *q = element(&c->color_array, i, 1);
+    if (a->col.ptr) {
+        if (a->col_bytes) {
+            const unsigned char *q = a->col.ptr + a->col.stride * (size_t) i;
             for (k = 0; k < 3; k++)
                 col[k] = q[k] / 255.0f;
-            col[3] = c->color_array.size == 4 ? q[3] / 255.0f : 1.0f;
+            col[3] = a->col.size == 4 ? q[3] / 255.0f : 1.0f;
         } else {
-            const float *q = (const float *) element(&c->color_array, i, sizeof(float));
+            const float *q = (const float *) (a->col.ptr + a->col.stride * (size_t) i);
             for (k = 0; k < 3; k++)
                 col[k] = q[k];
-            col[3] = c->color_array.size == 4 ? q[3] : 1.0f;
+            col[3] = a->col.size == 4 ? q[3] : 1.0f;
         }
     } else {
-        memcpy(col, c->color, sizeof(col));
+        memcpy(col, a->cur_col, 4 * sizeof(float));
     }
-    if (c->texcoord_array.enabled) {
-        const float *q = (const float *) element(&c->texcoord_array, i, sizeof(float));
+    if (a->tex.ptr) {
+        const float *q = (const float *) (a->tex.ptr + a->tex.stride * (size_t) i);
         tex[0] = q[0];
-        tex[1] = c->texcoord_array.size > 1 ? q[1] : 0.0f;
+        tex[1] = a->tex.size > 1 ? q[1] : 0.0f;
     } else {
-        tex[0] = c->texcoord[0];
-        tex[1] = c->texcoord[1];
+        tex[0] = a->cur_tex[0];
+        tex[1] = a->cur_tex[1];
     }
-    if (c->normal_array.enabled)
-        nrm = (const float *) element(&c->normal_array, i, sizeof(float));
-    sgl_vertex_stage(c, pos, col, tex, nrm, out);
+    if (a->nrm.ptr)
+        nrm = (const float *) (a->nrm.ptr + a->nrm.stride * (size_t) i);
+    *normal = nrm;
+}
+
+#if defined(__GNUC__)
+#define VERTEX_NOINLINE __attribute__((noinline))
+#else
+#define VERTEX_NOINLINE
+#endif
+
+/* The vertex stage for the n vertices of a glDrawElements call listed in 'list' (slots: array indices less lo) into
+   their slots of xf: a loop of its own, so that the matrix stays in registers */
+static VERTEX_NOINLINE void transform_list(struct softgl_context *c, const int *list, int n, int lo, sgl_cvert *xf)
+{
+    array_call a;
+    int k;
+    memcpy(a.m, sgl_mvp(c), sizeof(a.m));
+    a.keep = keeps_object(c);
+    view_of(&c->vertex_array, sizeof(float), &a.pos);
+    view_of(&c->color_array, c->color_array.type == GL_UNSIGNED_BYTE ? 1 : sizeof(float), &a.col);
+    view_of(&c->texcoord_array, sizeof(float), &a.tex);
+    view_of(&c->normal_array, sizeof(float), &a.nrm);
+    a.col_bytes = c->color_array.type == GL_UNSIGNED_BYTE;
+    a.cur_col = c->color;
+    a.cur_tex = c->texcoord;
+    a.cur_nrm = c->normal;
+    for (k = 0; k < n; k++) {
+        float pos[4], col[4], tex[2];
+        const float *nrm;
+        fetch(&a, list[k] + lo, pos, col, tex, &nrm);
+        stage(a.m, pos, col, tex, nrm, a.keep, &xf[list[k]]);
+    }
 }
 
 void glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid *indices)
@@ -335,10 +395,15 @@ void glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid *indic
             stamp = (unsigned *) sgl_reserve(c->xf_stamp, &c->xf_stamp_cap, range, sizeof(unsigned));
         }
         if (stamp) {
+            int *list;
             c->xf_stamp = stamp;
             if (c->xf_stamp_cap > old)
                 memset(stamp + old, 0, (size_t) (c->xf_stamp_cap - old) * sizeof(unsigned));
-            ix = (int *) sgl_reserve(c->idx, &c->idx_cap, count, sizeof(int));
+            list = (int *) sgl_reserve(c->xf_list, &c->xf_list_cap, range, sizeof(int));
+            if (list) {
+                c->xf_list = list;
+                ix = (int *) sgl_reserve(c->idx, &c->idx_cap, count, sizeof(int));
+            }
         }
         if (!ix) {
             sgl_error(c, SGL_OUT_OF_MEMORY, "glDrawElements");
@@ -351,14 +416,20 @@ void glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid *indic
         memset(c->xf_stamp, 0, (size_t) c->xf_stamp_cap * sizeof(unsigned));
         c->xf_serial = 1;
     }
-    for (k = 0; k < count; k++) {
-        int slot = (type == GL_UNSIGNED_SHORT ? i16[k] : i8[k]) - lo;
-        if (c->xf_stamp[slot] != c->xf_serial) {
-            array_vertex(c, slot + lo, &c->xf[slot]);
-            c->xf_stamp[slot] = c->xf_serial;
-            nxf++;
+    {
+        /* the vertices the call uses, each once, then through the vertex stage */
+        unsigned *stamp = c->xf_stamp;
+        int *ix = c->idx, *list = c->xf_list;
+        const unsigned serial = c->xf_serial;
+        for (k = 0; k < count; k++) {
+            const int slot = (type == GL_UNSIGNED_SHORT ? i16[k] : i8[k]) - lo;
+            if (stamp[slot] != serial) {
+                stamp[slot] = serial;
+                list[nxf++] = slot;
+            }
+            ix[k] = slot;
         }
-        c->idx[k] = slot;
+        transform_list(c, list, nxf, lo, c->xf);
     }
     sgl_draw_prims(c, mode, c->xf, c->idx, count, nxf);
 }

@@ -3,7 +3,9 @@
  * softgl's unit tests: matrices against values worked out by hand, the matrix stacks and their errors, glGetFloatv
  * round trips, primitive assembly for every mode, clipping and the pixel area counted, near-plane clipping against
  * an independent ray-cast count, culling and glPolygonMode, glDrawElements, the window-space conventions handed to
- * the back end, textures, and errors. Prints one line per check; exits with 1 if any fails.
+ * the back end, textures, and errors; every specialised span function against the generic one on random spans; the
+ * vertex stage's two paths (glDrawElements' and immediate mode's) against each other.
+ * Prints one line per check; exits with 1 if any fails.
  *
  * Build and run: see this folder's CMakeLists.txt.
  */
@@ -13,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "sgl_internal.h"
+#include "sgl_raster.h"
 
 static int checks, failures;
 
@@ -998,13 +1000,19 @@ static void test_textures(void)
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 2, 2, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb);
     CHECK(t->level[0].texels[8] == 99, "with alignment 1 the same bytes are read packed");
+    CHECK(!t->constant && t->level[0].rgb565 && t->level[0].rgb565[2] == SGL_RGB565(99, 99, 7),
+          "texels of different colours: not constant; the level's RGB565 copy truncated from them");
 
     glBindTexture(GL_TEXTURE_2D, names[1]);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, half);
     CHECK(c->tex_bound->has_alpha, "an RGBA texel with alpha 128: the texture has alpha");
+    CHECK(!c->tex_bound->level[0].rgb565, "a level with alpha: no RGB565 copy");
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, half);
     CHECK(!c->tex_bound->has_alpha && c->tex_bound->level[0].texels[3] == 255,
           "the same texel into an RGB texture: alpha dropped");
+    CHECK(c->tex_bound->constant && c->tex_bound->constant_texel == (10u | 20u << 8 | 30u << 16 | 255u << 24) &&
+              c->tex_bound->level[0].rgb565 && c->tex_bound->level[0].rgb565[0] == SGL_RGB565(10, 20, 30),
+          "one texel: constant, the texel packed red first; an RGB565 copy again");
 
     glBindTexture(GL_TEXTURE_2D, names[2]);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, mip4);
@@ -1013,6 +1021,14 @@ static void test_textures(void)
     glTexImage2D(GL_TEXTURE_2D, 2, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, mip1);
     CHECK(sgl_texture_complete(c->tex_bound), "levels 4, 2 and 1: complete");
     CHECK(c->tex_bound->has_alpha, "levels with alpha 0: has alpha");
+    CHECK(c->tex_bound->constant && c->tex_bound->constant_texel == 0,
+          "every level transparent black: the texture is constant");
+    {
+        static const unsigned char grey[4] = {9, 9, 9, 255};
+        glTexImage2D(GL_TEXTURE_2D, 2, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, grey);
+        CHECK(c->tex_bound->level[2].constant && !c->tex_bound->constant,
+              "one level of another colour: each level constant, the texture not");
+    }
 
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 3, 3, 0, GL_RGBA, GL_UNSIGNED_BYTE, mip4);
     CHECK(glGetError() == SGL_INVALID_VALUE, "3 x 3: GL_INVALID_VALUE");
@@ -1756,6 +1772,317 @@ static void test_read_pixels(void)
     softgl_destroy(c);
 }
 
+/* ---- span functions -------------------------------------------------------------------------------------------- */
+
+static uint32_t span_rng = 2463534242u;
+
+static uint32_t rnd(void)
+{
+    span_rng ^= span_rng << 13;
+    span_rng ^= span_rng >> 17;
+    span_rng ^= span_rng << 5;
+    return span_rng;
+}
+
+/* lo..hi, both included */
+static int rnd_in(int lo, int hi)
+{
+    return lo + (int) (rnd() % (uint32_t) (hi - lo + 1));
+}
+
+static float rnd_f(float lo, float hi)
+{
+    return lo + (hi - lo) * (float) (rnd() >> 8) / 16777216.0f;
+}
+
+/* A case's texture: none, opaque, with alpha (0, 255 and between), all one colour */
+enum { TEX_NONE, TEX_OPAQUE, TEX_ALPHA, TEX_CONST };
+/* Its colour: stepped, flat, flat white, perspective correct */
+enum { COL_SMOOTH, COL_FLAT, COL_WHITE, COL_PERSP };
+
+typedef struct span_case {
+    const char *want; /* the function sgl_span_choose() should choose */
+    int tex, env, linear, wrap_s, wrap_t;
+    int blend, bsrc, bdst, opaque;
+    int depth_test, depth_write;
+    int colour;
+} span_case;
+
+/* Each kind of pipe a specialised span function serves (and one it does not), set up as the rasteriser sets it up:
+   the function chosen, and 400 random spans through it (what it does not read spoilt) and through the generic
+   function, compared to the bit */
+static void test_span_functions(void)
+{
+    static const span_case cases[] = {
+        {"fill", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_NONE, 0, 0, 1, 0, 0, COL_FLAT},
+        {"fill", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_ALPHA, 0, 0, 1, 0, 0, COL_FLAT},
+        {"fill", TEX_CONST, SGL_ENV_MODULATE, 0, SGL_WRAP_EDGE, SGL_WRAP_EDGE, SGL_BLEND_NONE, 0, 0, 1, 0, 0,
+         COL_WHITE},
+        {"fill", TEX_CONST, SGL_ENV_MODULATE, 1, SGL_WRAP_REPEAT, SGL_WRAP_EDGE, SGL_BLEND_NONE, 0, 0, 1, 0, 0,
+         COL_FLAT},
+        {"fill_z", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_NONE, 0, 0, 1, 1, 0, COL_FLAT},
+        {"fill_zw", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_NONE, 0, 0, 1, 1, 1, COL_FLAT},
+        {"fill_zw", TEX_CONST, SGL_ENV_DECAL, 0, SGL_WRAP_BORDER, SGL_WRAP_BORDER, SGL_BLEND_NONE, 0, 0, 1, 1, 1,
+         COL_FLAT},
+        {"blend", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_ALPHA, 0, 0, 0, 0, 0, COL_FLAT},
+        {"blend", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_ADD_ALPHA, 0, 0, 0, 0, 0, COL_FLAT},
+        {"blend_z", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_ADD, 0, 0, 0, 1, 0, COL_FLAT},
+        {"blend_z", TEX_CONST, SGL_ENV_MODULATE, 0, SGL_WRAP_REPEAT, SGL_WRAP_REPEAT, SGL_BLEND_ALPHA, 0, 0, 0, 1, 0,
+         COL_FLAT},
+        {"blend_zw", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_ALPHA, 0, 0, 0, 1, 1, COL_FLAT},
+        {"blend_zw", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_GENERIC, SGL_BF_DST_COLOR, SGL_BF_ONE_MINUS_SRC_ALPHA, 0,
+         1, 1, COL_FLAT},
+        {"copy_repeat", TEX_OPAQUE, SGL_ENV_MODULATE, 0, SGL_WRAP_REPEAT, SGL_WRAP_REPEAT, SGL_BLEND_ALPHA, 0, 0, 1, 0,
+         0, COL_WHITE},
+        {"copy_repeat_z", TEX_OPAQUE, SGL_ENV_REPLACE, 0, SGL_WRAP_REPEAT, SGL_WRAP_REPEAT, SGL_BLEND_NONE, 0, 0, 1, 1,
+         0, COL_SMOOTH},
+        {"copy_repeat_zw", TEX_OPAQUE, SGL_ENV_DECAL, 0, SGL_WRAP_REPEAT, SGL_WRAP_REPEAT, SGL_BLEND_NONE, 0, 0, 1, 1,
+         1, COL_PERSP},
+        {"copy", TEX_OPAQUE, SGL_ENV_REPLACE, 0, SGL_WRAP_EDGE, SGL_WRAP_BORDER, SGL_BLEND_NONE, 0, 0, 1, 0, 0,
+         COL_SMOOTH},
+        {"copy_z", TEX_OPAQUE, SGL_ENV_MODULATE, 0, SGL_WRAP_REPEAT, SGL_WRAP_EDGE, SGL_BLEND_NONE, 0, 0, 1, 1, 0,
+         COL_WHITE},
+        {"copy_zw", TEX_OPAQUE, SGL_ENV_MODULATE, 0, SGL_WRAP_REPEAT, SGL_WRAP_EDGE, SGL_BLEND_ALPHA, 0, 0, 1, 1, 1,
+         COL_WHITE},
+        {"decal", TEX_ALPHA, SGL_ENV_DECAL, 0, SGL_WRAP_REPEAT, SGL_WRAP_EDGE, SGL_BLEND_NONE, 0, 0, 1, 0, 0,
+         COL_SMOOTH},
+        {"decal_z", TEX_ALPHA, SGL_ENV_DECAL, 0, SGL_WRAP_EDGE, SGL_WRAP_REPEAT, SGL_BLEND_NONE, 0, 0, 1, 1, 0,
+         COL_PERSP},
+        {"decal_zw", TEX_ALPHA, SGL_ENV_DECAL, 0, SGL_WRAP_REPEAT, SGL_WRAP_EDGE, SGL_BLEND_NONE, 0, 0, 1, 1, 1,
+         COL_FLAT},
+        {"decal_zw", TEX_ALPHA, SGL_ENV_DECAL, 0, SGL_WRAP_REPEAT, SGL_WRAP_EDGE, SGL_BLEND_NONE, 0, 0, 1, 1, 1,
+         COL_PERSP},
+        {"modulate_blend", TEX_ALPHA, SGL_ENV_MODULATE, 1, SGL_WRAP_BORDER, SGL_WRAP_BORDER, SGL_BLEND_ALPHA, 0, 0, 0,
+         0, 0, COL_FLAT},
+        {"modulate_blend", TEX_ALPHA, SGL_ENV_MODULATE, 0, SGL_WRAP_REPEAT, SGL_WRAP_EDGE, SGL_BLEND_ALPHA, 0, 0, 0, 0,
+         0, COL_FLAT},
+        {"modulate_blend_z", TEX_ALPHA, SGL_ENV_MODULATE, 0, SGL_WRAP_REPEAT, SGL_WRAP_EDGE, SGL_BLEND_ALPHA, 0, 0, 0,
+         1, 0, COL_FLAT},
+        {"modulate_blend_zw", TEX_ALPHA, SGL_ENV_MODULATE, 1, SGL_WRAP_REPEAT, SGL_WRAP_REPEAT, SGL_BLEND_ALPHA, 0, 0,
+         0, 1, 1, COL_FLAT},
+        {"smooth_depth", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_NONE, 0, 0, 1, 1, 1, COL_SMOOTH},
+        {"smooth_persp_depth", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_ALPHA, 0, 0, 1, 1, 1, COL_PERSP},
+        {"smooth_blend", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_ALPHA, 0, 0, 0, 0, 0, COL_SMOOTH},
+        {"smooth_blend_z", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_ADD_ALPHA, 0, 0, 0, 1, 0, COL_SMOOTH},
+        {"smooth_blend_zw", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_GENERIC, SGL_BF_SRC_ALPHA_SATURATE, SGL_BF_ONE,
+         0, 1, 1, COL_SMOOTH},
+        {"generic", TEX_OPAQUE, SGL_ENV_MODULATE, 1, SGL_WRAP_REPEAT, SGL_WRAP_REPEAT, SGL_BLEND_NONE, 0, 0, 1, 0, 0,
+         COL_WHITE},
+        {"generic", TEX_NONE, SGL_ENV_NONE, 0, 0, 0, SGL_BLEND_ALPHA, 0, 0, 0, 1, 1, COL_PERSP},
+    };
+    static unsigned char tex8[16 * 8 * 4];
+    static uint16_t tex565[16 * 8];
+    uint16_t col0[64], dep0[64], col1[64], dep1[64];
+    int ci, k;
+    int mul_ok = 1;
+    for (k = 0; k < 256; k++)
+        mul_ok &= round255(255 * k) == k;
+    CHECK(mul_ok, "255 times a channel, divided by 255 and rounded: the channel (modulating by white leaves a texel)");
+
+    for (ci = 0; ci < (int) (sizeof(cases) / sizeof(cases[0])); ci++) {
+        const span_case *sc = &cases[ci];
+        const uint32_t one = rnd() | 0xFF000000u;
+        int32_t flat_c[4];
+        sgl_pipe p;
+        sgl_span_fn fn;
+        int t, bad = 0;
+        for (t = 0; t < 16 * 8; t++) {
+            const uint32_t v = sc->tex == TEX_CONST ? one : rnd();
+            unsigned char *q = tex8 + t * 4;
+            q[0] = (unsigned char) v;
+            q[1] = (unsigned char) (v >> 8);
+            q[2] = (unsigned char) (v >> 16);
+            q[3] = sc->tex != TEX_ALPHA ? 255 : t % 3 == 0 ? 0 : t % 3 == 1 ? 255 : (unsigned char) (v >> 24);
+            tex565[t] = SGL_RGB565(q[0], q[1], q[2]);
+        }
+        memset(&p, 0, sizeof(p));
+        p.depth_test = sc->depth_test;
+        p.depth_write = sc->depth_write;
+        p.blend = sc->blend;
+        p.bsrc = sc->bsrc;
+        p.bdst = sc->bdst;
+        p.env = sc->tex == TEX_NONE ? SGL_ENV_NONE : sc->env;
+        p.tex_rgba = 1;
+        p.fog = SGL_FOG_NONE;
+        p.wrap_s = sc->wrap_s;
+        p.wrap_t = sc->wrap_t;
+        p.nearest = !sc->linear;
+        p.tex_alpha = sc->tex == TEX_ALPHA;
+        p.tex_const = sc->tex == TEX_CONST &&
+                      (!sc->linear || (sc->wrap_s != SGL_WRAP_BORDER && sc->wrap_t != SGL_WRAP_BORDER));
+        p.tex_texel = one;
+        p.texels = tex8;
+        p.texels565 = sc->tex == TEX_ALPHA ? NULL : tex565;
+        p.tw = 16;
+        p.th = 8;
+        p.linear = sc->linear;
+        p.opaque = sc->opaque;
+        p.persp = sc->colour == COL_PERSP;
+        p.flat = sc->colour == COL_FLAT || sc->colour == COL_WHITE;
+        /* a flat colour as the rasteriser hands it: the same c in every span (beyond 0..255 at times), no step */
+        for (k = 0; k < 4; k++) {
+            int c8;
+            flat_c[k] = sc->colour == COL_WHITE && k < 3 ? rnd_in(255 << 16, 300 << 16) : rnd_in(-(3 << 16), 300 << 16);
+            c8 = flat_c[k] >> 16;
+            p.rgba[k] = c8 < 0 ? 0 : c8 > 255 ? 255 : c8;
+        }
+        sgl_span_choose(&p);
+        fn = p.checked ? p.checked : p.fn;
+        for (t = 0; t < 400; t++) {
+            sgl_span sp;
+            const int n = t % 40 == 0 ? 64 : rnd_in(1, 40);
+            int i, a, b;
+            memset(&sp, 0, sizeof(sp));
+            sp.x = t;
+            sp.n = n;
+            /* depths round both ends of the range, 24.8 */
+            sp.z = rnd_in(-(1 << 20), (1 << 24) + (1 << 20));
+            sp.dz = rnd_in(-(1 << 18), 1 << 18);
+            sp.iw = rnd_f(0.05f, 2.0f);
+            sp.diw = rnd_f(-0.9f, 0.9f) * sp.iw / (float) n;
+            for (i = 0; i < 4; i++) {
+                const float end = rnd_f(-10.0f, 270.0f) * (sp.iw + sp.diw * (float) n);
+                sp.c[i] = p.flat ? flat_c[i] : rnd_in(-(10 << 16), 270 << 16);
+                sp.dc[i] = p.flat ? 0 : rnd_in(-(12 << 16), 12 << 16) / n;
+                sp.cw[i] = rnd_f(-10.0f, 270.0f) * sp.iw;
+                sp.dcw[i] = (end - sp.cw[i]) / (float) n;
+            }
+            sp.s = rnd_f(-40.0f, 40.0f) * sp.iw;
+            sp.ds = rnd_f(-3.0f, 3.0f) * sp.iw;
+            sp.t = rnd_f(-20.0f, 20.0f) * sp.iw;
+            sp.dt = rnd_f(-3.0f, 3.0f) * sp.iw;
+            for (i = 0; i < 64; i++) {
+                col0[i] = col1[i] = (uint16_t) rnd();
+                dep0[i] = dep1[i] = (uint16_t) rnd();
+            }
+            sp.color = col0;
+            sp.depth = dep0;
+            a = sgl_span_generic(&p, &sp);
+            /* the specialised function with what it says it does not read spoilt, as the rasteriser leaves it */
+            sp.color = col1;
+            sp.depth = dep1;
+            sgl_span_spoil(&sp, p.reads);
+            b = fn(&p, &sp);
+            bad += a != b || memcmp(col0, col1, sizeof(col0)) != 0 || memcmp(dep0, dep1, sizeof(dep0)) != 0;
+        }
+        CHECK(!bad && strcmp(sgl_span_name(&p), sc->want) == 0,
+              "span function %s (case %d): %s chosen, %d of 400 random spans unlike the generic function's", sc->want,
+              ci, sgl_span_name(&p), bad);
+    }
+}
+
+/* ---- the vertex stage's two paths --------------------------------------------------------------------------- */
+
+/* A back end that keeps the window-space position of every triangle prepare() is handed, and draws nothing */
+typedef struct recorder {
+    sgl_backend base;
+    sgl_backend *inner;
+    int n;
+    float v[2400][4];
+} recorder;
+
+static int rec_prepare(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *a, const sgl_vertex *b,
+                       const sgl_vertex *c)
+{
+    recorder *r = (recorder *) be;
+    const sgl_vertex *t[3];
+    int i;
+    (void) st;
+    t[0] = a;
+    t[1] = b;
+    t[2] = c;
+    for (i = 0; i < 3 && r->n < 2400; i++, r->n++) {
+        r->v[r->n][0] = t[i]->x;
+        r->v[r->n][1] = t[i]->y;
+        r->v[r->n][2] = t[i]->z;
+        r->v[r->n][3] = t[i]->iw;
+    }
+    return 0;
+}
+
+static void rec_draw(sgl_backend *be, const sgl_draw_state *st, const sgl_vertex *a, const sgl_vertex *b,
+                     const sgl_vertex *c)
+{
+    (void) be, (void) st, (void) a, (void) b, (void) c;
+}
+
+static void rec_install(recorder *r, softgl_context *c)
+{
+    r->base = *c->backend;
+    r->base.prepare = rec_prepare;
+    r->base.draw = rec_draw;
+    r->inner = c->backend;
+    r->n = 0;
+    c->backend = &r->base;
+}
+
+/* A float of one of the kinds the vertex stage meets, or must survive: ordinary values, zeros, very small values
+   (denormals among them), very large ones, and powers of two round 2^-50 and 2^50 */
+static float any_float(float ordinary)
+{
+    const int kind = rnd_in(0, 99);
+    const float sign = rnd() & 1 ? -1.0f : 1.0f;
+    if (kind < 60)
+        return rnd_f(-ordinary, ordinary);
+    if (kind < 72)
+        return sign * 0.0f;
+    if (kind < 80)
+        return sign * rnd_f(1.0e-20f, 1.0e-15f);
+    if (kind < 85)
+        return sign * 1.0e-40f;
+    if (kind < 90)
+        return sign * 1.0e20f;
+    if (kind < 95)
+        return sign * 0x1p-50f * (rnd() & 2 ? 1.0f : 0.99999994f);
+    return sign * 0x1p50f * (rnd() & 2 ? 1.0f : 1.0000001f);
+}
+
+/* The same triangles through glDrawElements (its vertices transformed in a loop of their own) and through
+   glBegin/glEnd (one vertex at a time): every triangle the back end is handed at the same window-space position, to
+   the bit */
+static void test_vertex_paths(void)
+{
+    static recorder rec[2];
+    static float pos[300][3];
+    static unsigned short idx[300];
+    softgl_context *c = new_ctx(64, 64);
+    int round, i, same = 1, handed = 0;
+    float m[16];
+    glViewport(0, 0, 64, 64);
+    for (round = 0; round < 40; round++) {
+        for (i = 0; i < 16; i++)
+            m[i] = round < 10 ? rnd_f(-2.0f, 2.0f) : any_float(2.0f);
+        for (i = 0; i < 300; i++) {
+            pos[i][0] = round % 2 ? any_float(3.0f) : rnd_f(-3.0f, 3.0f);
+            pos[i][1] = round % 2 ? any_float(3.0f) : rnd_f(-3.0f, 3.0f);
+            pos[i][2] = round % 2 ? any_float(3.0f) : rnd_f(-3.0f, 3.0f);
+            idx[i] = (unsigned short) i;
+        }
+        glMatrixMode(GL_PROJECTION);
+        glLoadMatrixf(m);
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+        rec_install(&rec[0], c);
+        glVertexPointer(3, GL_FLOAT, 0, pos);
+        glEnableClientState(GL_VERTEX_ARRAY);
+        glDrawElements(GL_TRIANGLES, 300, GL_UNSIGNED_SHORT, idx);
+        glDisableClientState(GL_VERTEX_ARRAY);
+        c->backend = rec[0].inner;
+        rec_install(&rec[1], c);
+        glBegin(GL_TRIANGLES);
+        for (i = 0; i < 300; i++)
+            glVertex3fv(pos[i]);
+        glEnd();
+        c->backend = rec[1].inner;
+        same &= rec[0].n == rec[1].n && memcmp(rec[0].v, rec[1].v, sizeof(rec[0].v[0]) * (size_t) rec[0].n) == 0;
+        handed += rec[0].n / 3;
+    }
+    CHECK(same && handed > 500,
+          "glDrawElements and glBegin/glEnd: the same %d triangles at the same positions, to the bit, ordinary and "
+          "awkward values alike", handed);
+    softgl_destroy(c);
+}
+
 int main(void)
 {
     test_matrices();
@@ -1778,6 +2105,8 @@ int main(void)
     test_perspective();
     test_lighting();
     test_read_pixels();
+    test_span_functions();
+    test_vertex_paths();
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

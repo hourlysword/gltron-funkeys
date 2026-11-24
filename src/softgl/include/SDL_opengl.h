@@ -128,6 +128,7 @@ typedef double GLdouble;
 #define GL_MODELVIEW 0x1700
 #define GL_PROJECTION 0x1701
 #define GL_MODELVIEW_MATRIX 0x0BA6
+#define GL_PROJECTION_MATRIX 0x0BA7
 #define GL_MAX_TEXTURE_SIZE 0x0D33
 
 /* pixel formats and storage */

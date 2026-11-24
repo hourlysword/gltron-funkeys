@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 01:57:56 -0500
+Subject: [PATCH] A level of cycle detail for small screens
+
+A cycle's model is picked by its distance from the camera, from a table
+with a row for each "Cycle Detail" setting, and every row uses the
+1,189-triangle model up close. A fifth row, "small screen": the
+431-triangle model within 30 units of the camera (the player's own
+cycle, which the camera follows), the 126-triangle one from there to
+400, nothing beyond, as at "high". At this level every shadow comes from
+the 126-triangle model: a shadow is a black shape on the floor. The menu
+offers the new level.
+
+On a 240-pixel screen the cycles look as they did, and a frame in play
+sends 4,900 vertices instead of 11,700.
+---
+ scripts/menu.lua         |  4 ++--
+ src/video/gamegraphics.c | 11 +++++++++--
+ 2 files changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/scripts/menu.lua b/scripts/menu.lua
+index e0e166b..21bb6b7 100644
+--- a/scripts/menu.lua
++++ b/scripts/menu.lua
+@@ -318,8 +318,8 @@ Menu = {
+    },
+    Lod = {
+       type = MenuC.type.list, caption = "Cycle Detail",
+-      labels = { "ugly", "low", "high", "ultra-high" },
+-      values = { 3, 2, 1, 0 },
++      labels = { "small screen", "ugly", "low", "high", "ultra-high" },
++      values = { 4, 3, 2, 1, 0 },
+       read = function() return settings.lod; end,
+       store = function(value) settings.lod = value; end
+    },
+diff --git a/src/video/gamegraphics.c b/src/video/gamegraphics.c
+index 5c052a2..1c0ba56 100644
+--- a/src/video/gamegraphics.c
++++ b/src/video/gamegraphics.c
+@@ -7,12 +7,15 @@
+ 
+ // static float arena[] = { 1.0, 1.2, 1, 0.0 };
+ 
+-#define MAX_LOD_LEVEL 3
++#define MAX_LOD_LEVEL 4
++#define LOD_SMALL_SCREEN 4
+ static int lod_dist[MAX_LOD_LEVEL + 1][LC_LOD + 1] = { 
+   { 1000, 1000, 1000 }, /* insane */
+   { 100, 200, 400 }, /* high */
+   { 30, 100, 200 }, /* low */
+-  { 10, 30, 150 } /* ugly */
++  { 10, 30, 150 }, /* ugly */
++  { 0, 30, 400 } /* small screen: never the most detailed model, the least
++                    detailed one beyond the nearest cycles */
+ };
+ 
+ /* spoke colors */
+@@ -379,6 +382,10 @@ void drawCam(Player *p, PlayerVisual* pV) {
+ 			if (gSettingsCache.camType == CAM_TYPE_COCKPIT &&
+ 					p == &game->player[i])
+ 				drawTurn = 0;
++			/* a shadow is a black shape on the floor: on a small screen the
++				 least detailed model casts the same one */
++			if (gSettingsCache.lod >= LOD_SMALL_SCREEN)
++				lod = LC_LOD - 1;
+ 			drawCycleShadow(gPlayerVisuals + i, game->player + i, lod, drawTurn);
+ 		}
+ 		if (game->player[i].data->trail_height > 0 )

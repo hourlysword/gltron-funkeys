@@ -23,7 +23,9 @@
  *   SOFTGL_CHECK_SPANS=1  every span a specialised span function draws is drawn by the generic one as well and the
  *                         two compared to the bit; differences go to stderr, and the totals when the program
  *                         ends. Slow; for tests.
- *   SOFTGL_DEBUG=1        each OpenGL error is reported on stderr where it happens.
+ *   SOFTGL_SPAN_COUNTS=1  when the program ends, the spans and pixels each span function drew go to stderr: which
+ *                         kinds of pixel a program has, and how many are left to the generic function.
+ *   SOFTGL_DEBUG=1       each OpenGL error is reported on stderr where it happens.
  *
  * Plain C90 and C++.
  */

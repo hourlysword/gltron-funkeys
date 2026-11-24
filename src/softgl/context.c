@@ -79,6 +79,7 @@ void softgl_destroy(softgl_context *c)
     free(c->imm);
     free(c->xf);
     free(c->xf_stamp);
+    free(c->xf_list);
     free(c->idx);
     free(c->clip_buf[0]);
     free(c->clip_buf[1]);

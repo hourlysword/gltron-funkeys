@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 01:57:57 -0500
+Subject: [PATCH] A halo with no opacity is not drawn
+
+drawGlow() fades a cycle's halo out as the camera comes near, and drew
+it even at no opacity at all: a fan over up to the whole screen that
+changed no pixel.
+---
+ src/video/graphics_fx.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/src/video/graphics_fx.c b/src/video/graphics_fx.c
+index db8c0fa..1c812af 100644
+--- a/src/video/graphics_fx.c
++++ b/src/video/graphics_fx.c
+@@ -40,6 +40,14 @@ void drawGlow(Camera *pCam, Player *pTarget, PlayerVisual *pV,
+ 		else alpha = (dist - fMin) / (fMax - fMin);
+ 		// printf("dist: %.2f, alpha: %.2f\n", dist, alpha);
+ 	}
++	/* a halo with no opacity adds nothing to the picture, but would still
++		 cover every pixel of its fan: near the camera it is left out */
++	if(alpha == 0) {
++		glDepthMask(GL_TRUE);
++		glEnable(GL_DEPTH_TEST);
++		glPopMatrix();
++		return;
++	}
+   glBegin(GL_TRIANGLE_FAN);
+   glColor4f(pV->pColorDiffuse[0], 
+ 						pV->pColorDiffuse[1], 

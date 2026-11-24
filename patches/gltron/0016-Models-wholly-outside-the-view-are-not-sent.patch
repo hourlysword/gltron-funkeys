@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 01:57:56 -0500
+Subject: [PATCH] Models wholly outside the view are not sent
+
+isBoxInView() puts the eight corners of a box through the modelview and
+projection matrices and rejects the box when all of them lie beyond one
+plane of the view volume. drawModel() asks it about the model's bounding
+box before sending anything: the cycles, their shadows (the box goes
+through the shadow's matrix as the model does), the recognizer, its
+shadow and its outline. Upstream's own test in playerVisible() never
+rejects a cycle.
+---
+ src/include/video/graphics_utility.h |  1 +
+ src/video/graphics_utility.c         | 36 ++++++++++++++++++++++++++++
+ src/video/model.c                    |  4 ++++
+ 3 files changed, 41 insertions(+)
+
+diff --git a/src/include/video/graphics_utility.h b/src/include/video/graphics_utility.h
+index 4c58638..f03aac5 100644
+--- a/src/include/video/graphics_utility.h
++++ b/src/include/video/graphics_utility.h
+@@ -7,6 +7,7 @@ extern void checkGLError(const char *where);
+ extern void rasonly(Visual *d);
+ extern void doPerspective(float fov, float ratio, float znear, float zfar);
+ extern void doLookAt(float *cam, float *target, float *up);
++extern int isBoxInView(const vec3 *vMin, const vec3 *vSize);
+ extern void drawText(FontTex* ftx, int x, int y, int size, const char *text);
+ 
+ #endif
+diff --git a/src/video/graphics_utility.c b/src/video/graphics_utility.c
+index 5aa3dea..325a83b 100644
+--- a/src/video/graphics_utility.c
++++ b/src/video/graphics_utility.c
+@@ -52,6 +52,42 @@ void doLookAt(float *cam, float *target, float *up) {
+   glTranslatef( -cam[0], -cam[1], -cam[2]);
+ }
+ 
++/*
++  isBoxInView() tells whether any of a box (corner vMin, size vSize, in the
++  current modelview's coordinates) can be inside the view volume: its eight
++  corners go through the modelview and projection matrices, and the box is
++  outside when all of them lie beyond one of the volume's six planes. A box
++  just off a corner of the volume still counts as inside; one that is
++  rejected has nothing to draw, so a whole model can be skipped before any
++  of its vertices are sent.
++*/
++int isBoxInView(const vec3 *vMin, const vec3 *vSize) {
++  matrix mModelView, mProjection, mClip;
++  int outside[6] = { 0, 0, 0, 0, 0, 0 };
++  int i, j;
++
++  glGetFloatv(GL_MODELVIEW_MATRIX, mModelView.m);
++  glGetFloatv(GL_PROJECTION_MATRIX, mProjection.m);
++  matrixMultiply(&mClip, &mProjection, &mModelView);
++
++  for(i = 0; i < 8; i++) {
++    vec4 vCorner, v;
++    vCorner.v[0] = vMin->v[0] + ((i & 1) ? vSize->v[0] : 0);
++    vCorner.v[1] = vMin->v[1] + ((i & 2) ? vSize->v[1] : 0);
++    vCorner.v[2] = vMin->v[2] + ((i & 4) ? vSize->v[2] : 0);
++    vCorner.v[3] = 1;
++    vec4Transform(&v, &vCorner, &mClip);
++    for(j = 0; j < 3; j++) {
++      if(v.v[j] < -v.v[3]) outside[2 * j]++;
++      if(v.v[j] > v.v[3]) outside[2 * j + 1]++;
++    }
++  }
++  for(j = 0; j < 6; j++)
++    if(outside[j] == 8)
++      return 0;
++  return 1;
++}
++
+ void drawText(FontTex* ftx, int x, int y, int size, const char *text) {
+   glEnable(GL_BLEND);
+   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+diff --git a/src/video/model.c b/src/video/model.c
+index 675820e..30d10be 100644
+--- a/src/video/model.c
++++ b/src/video/model.c
+@@ -266,6 +266,10 @@ void drawModel(Mesh *pMesh, MeshType iType) {
+   int iFaceSize = 0;
+   GLenum primitive = GL_TRIANGLES;
+ 
++  /* a model wholly outside the view is not sent at all */
++  if(!isBoxInView(&pMesh->BBox.vMin, &pMesh->BBox.vSize))
++    return;
++
+   glEnableClientState(GL_VERTEX_ARRAY);
+   glEnableClientState(GL_NORMAL_ARRAY);
+   glVertexPointer(3, GL_FLOAT, 0, pMesh->pVertices);

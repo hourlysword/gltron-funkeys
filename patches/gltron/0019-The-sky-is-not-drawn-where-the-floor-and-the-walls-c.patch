@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 01:57:56 -0500
+Subject: [PATCH] The sky is not drawn where the floor and the walls cover it
+
+From inside the arena, above the floor and below the top of the walls,
+with the textured floor and the walls shown, all of the sky lower than
+the walls' top is behind the floor or a wall: the floor is drawn over
+the sky with no depth test, and the walls against a depth buffer that
+neither of them writes. drawSkybox() then leaves out the box's bottom
+and starts its sides at the walls' height (getWallHeight(), taken out of
+drawWalls()). In play that is 54,000 of a frame's 133,000 pixels at
+240x240.
+---
+ src/include/video/graphics_world.h |  1 +
+ src/include/video/skybox.h         |  2 +-
+ src/video/gamegraphics.c           | 12 +++++++++++-
+ src/video/graphics_world.c         | 15 +++++++++++----
+ src/video/skybox.c                 | 22 +++++++++++++++++++---
+ 5 files changed, 43 insertions(+), 9 deletions(-)
+
+diff --git a/src/include/video/graphics_world.h b/src/include/video/graphics_world.h
+index ac9e438..932ad8b 100644
+--- a/src/include/video/graphics_world.h
++++ b/src/include/video/graphics_world.h
+@@ -1,6 +1,7 @@
+ #ifndef GRAPHICS_WORLD_H
+ #define GRAPHICS_WORLD_H
+ 
++float getWallHeight(void);
+ void drawWalls(void);
+ int drawFloorTextured(int grid_size, GLuint texture);
+ void drawFloorGrid(int grid_size,  int line_spacing,
+diff --git a/src/include/video/skybox.h b/src/include/video/skybox.h
+index 8ddc16b..b953be6 100644
+--- a/src/include/video/skybox.h
++++ b/src/include/video/skybox.h
+@@ -3,7 +3,7 @@
+ 
+ void enableSkyboxTexture(void);
+ void disableSkyboxTexture(void);
+-void drawSkybox(int grid_size);
++void drawSkybox(int grid_size, float fHidden);
+ 
+ #endif /* SKYBOX_H */
+ 
+diff --git a/src/video/gamegraphics.c b/src/video/gamegraphics.c
+index 41b9c07..a90019f 100644
+--- a/src/video/gamegraphics.c
++++ b/src/video/gamegraphics.c
+@@ -348,7 +348,17 @@ void drawCam(Player *p, PlayerVisual* pV) {
+ 
+   /* skybox */
+   if (gSettingsCache.show_skybox) {
+-    drawSkybox(game2->rules.grid_size);
++    /* From inside the arena and below the top of its walls, all of the sky
++       lower than that top is behind the floor or a wall, which are drawn
++       over it: that part of the sky is not drawn */
++    float *cam = p->camera->cam;
++    float hidden = - game2->rules.grid_size * 3.0f; /* none */
++    if (gSettingsCache.show_floor_texture && gSettingsCache.show_wall == 1 &&
++        cam[0] > 0 && cam[0] < game2->rules.grid_size &&
++        cam[1] > 0 && cam[1] < game2->rules.grid_size &&
++        cam[2] > 0 && cam[2] < getWallHeight())
++      hidden = getWallHeight();
++    drawSkybox(game2->rules.grid_size, hidden);
+   }
+ 
+   /* fixme: clear z-buffer handling */
+diff --git a/src/video/graphics_world.c b/src/video/graphics_world.c
+index d67fb0b..7103f17 100644
+--- a/src/video/graphics_world.c
++++ b/src/video/graphics_world.c
+@@ -1,17 +1,24 @@
+ #include "video/video.h"
+ #include "game/game.h"
+ 
+-void drawWalls(void) {
+ #undef WALL_H
+ #define WALL_H 48
++
++/* the walls' height: with stretched textures they grow with the arena */
++float getWallHeight(void) {
++  if (gSettingsCache.stretch_textures)
++    return game2->rules.grid_size / 240.0f * WALL_H;
++  return WALL_H;
++}
++
++void drawWalls(void) {
+   float t;
+   float h;
+ 
+   t = game2->rules.grid_size / 240.0f;
+-  if (gSettingsCache.stretch_textures) {
+-    h = t * WALL_H;
++  h = getWallHeight();
++  if (gSettingsCache.stretch_textures)
+     t = 1.0;
+-  } else h = WALL_H;
+ 
+   glColor4f(1.0, 1.0, 1.0, 1.0);
+ 
+diff --git a/src/video/skybox.c b/src/video/skybox.c
+index ee01f38..87117a8 100644
+--- a/src/video/skybox.c
++++ b/src/video/skybox.c
+@@ -12,7 +12,13 @@ static void bindSkyboxTexture(int index) {
+   glBindTexture(GL_TEXTURE_2D, gScreen->textures[ TEX_SKYBOX + index ]);
+ }
+ 
+-void drawSkybox(int grid_size) {
++/*
++  Below the height fHidden none of the sky can be seen (the caller knows when
++  the floor and the walls hide it): the box's bottom is left out and its
++  sides start at that height. With fHidden at the box's bottom,
++  -3 * grid_size, all of it is drawn.
++*/
++void drawSkybox(int grid_size, float fHidden) {
+   /* 
+      matrices are: 
+      projection: perspective projection 
+@@ -44,16 +50,26 @@ void drawSkybox(int grid_size) {
+   float uv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+   int i, j;
+   float d = grid_size * 3;
++  float cut = fHidden / d; /* in the box's units */
+   
+   glEnable(GL_TEXTURE_2D);
+   glDepthMask(GL_FALSE);
+   glColor3f(1.0, 1.0, 1.0);
+   for(i = 0; i < 6; i++) {
++    if(i == 4 && cut > -1) /* the bottom, all hidden */
++      continue;
+     bindSkyboxTexture(i);
+     glBegin(GL_QUADS);
+     for(j = 0; j < 4; j++) {
+-      glTexCoord2fv( uv[j] );
+-      glVertex3f( sides[i][j][0] * d, sides[i][j][1] * d, sides[i][j][2] * d );
++      if(sides[i][j][2] < cut) {
++        /* a side's lower corner, raised to the hidden height; the texture
++           coordinate goes up with it (it is (z + 1) / 2 on every side) */
++        glTexCoord2f( uv[j][0], (cut + 1) / 2 );
++        glVertex3f( sides[i][j][0] * d, sides[i][j][1] * d, fHidden );
++      } else {
++        glTexCoord2fv( uv[j] );
++        glVertex3f( sides[i][j][0] * d, sides[i][j][1] * d, sides[i][j][2] * d );
++      }
+     }
+     glEnd();
+   }

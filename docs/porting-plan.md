@@ -10,7 +10,10 @@ second), 83% of it in the one generic pixel function that M4 replaces. 30 pictur
 times faster, 60 needs 4.8 times. M3 (docs/m3-on-the-console.md), also that day: the console layer, the OPK and
 the test VM; the game runs on the console's screen with its buttons and sound, a round at 21 to 30 pictures a
 second with nearest filtering (the default) and 13 to 17 with bilinear. My first play test, 2026-11-23: buttons,
-speaker, two players and the power button all work, and nearest filtering is fine on the real screen. Next: M4.
+speaker, two players and the power button all work, and nearest filtering is fine on the real screen. M4
+(docs/m4-speed.md), 2026-11-23: the game sends a quarter of the vertices and the renderer has a function for each
+kind of pixel; a frame in play is 11 ms on the console, 89 pictures a second in the timed round and the layer's
+60 in play. Next: M5.
 
 Numbers are marked *(upstream)* when they come from GLtron's source or its packagers, *(console)* when measured on a
 FunKey S in my other FunKey S projects, and *(estimate)* when they are guesses that a milestone below replaces with
@@ -362,28 +365,29 @@ no `glDrawArrays`, no display lists.
       game all work on the console. The grain of nearest filtering on the far floor did not bother me. What stood
       out was the menu text that is too small to read, already on M5's list
 
-### M4: speed
+### M4: speed (done 2026-11-23: [m4-speed.md](m4-speed.md))
 
-The frame in play is 81 ms after M2 (pixels 63, geometry 15, the rest 3); on the console's screen in M3 it is 78 ms
-with bilinear filtering and 45 with nearest. The aim is about 17 ms: pixels 8, geometry 6. Each item measured
-before and after, in the order M2's numbers give:
+The frame in play was 78 ms on the console's screen with bilinear filtering and 45 with nearest after M3. The aim
+was about 17 ms. It is 11 ms: 89 pictures a second in the timed round, the 60 the layer allows in play.
 
-1. Specialised span functions for the four kinds of pixel that are 90% of the frame: the sky (a flat fill), the
-   floor (opaque texture, no depth), the walls (opaque texture with depth), flat blended fills (the map background,
-   shadows); then the trail decal and the lit models. Each checked against the generic function to the bit
-   (`SOFTGL_CHECK_SPANS`). NEON where a segment allows it.
-2. The sky not drawn where the floor covers it, or made part of the clear: a third of all pixels drawn.
-3. Filtering: settled at the play test. Nearest stays the console's default (it halves the generic function's
-   cost, and its grain did not bother me on the real screen), so the specialised functions of item 1 are written
-   for nearest sampling first. Bilinear stays available through the generic function.
-4. Triangle set-up without 64-bit divisions or library calls; the per-row set-up made incremental.
-5. Levels of detail picked for a 240-pixel screen (the 1,189-triangle cycle is never worth it here), low detail for
-   shadows; whole models rejected by their bounding box before their vertices are transformed.
-6. Cheaper forms of the effects other ports had to drop (spires, shockwaves, exploding model, recognizer outline):
-   they make the worst frames.
-7. The trail buffers built once and reused instead of allocated every frame; upstream's unchecked 1,000-vertex
-   trail buffer given a bound.
-8. Profile-guided optimisation; OVERCLOCK measured.
+- [x] Span functions for the game's kinds of pixel, nearest sampling, plain C with NEON for fills, depth tests and
+      blending, each bit for bit the generic function (`SOFTGL_CHECK_SPANS`): the floor (65% of the pixels in
+      play), the walls, flat and blended fills, the sky as a fill, trails, text, the lit models. Nothing is left to
+      the generic function with the console's settings. Pixels: 18.8 million instructions a frame to 1.5
+- [x] The sky not drawn where the floor and the walls cover it (patch 0019): 133,000 pixels a frame to 79,000
+- [x] Filtering: settled at the play test. Nearest is the console's default; bilinear keeps the generic function
+- [x] Triangle set-up without 64-bit divisions or library calls, empty triangles dropped before their edges, only
+      what the span function reads worked out; the vertex path with the matrix fetched once per draw call
+- [x] A level of cycle detail for small screens (0015) and whole models rejected by their bounding box (0016):
+      11,700 vertices a frame in play to 3,300
+- [x] The crash effects with fewer calls and triangles (0017), a halo with no opacity not drawn (0020): 19,600
+      vertices at the 95th percentile to 4,000
+- [x] The trail buffers kept from frame to frame, and upstream's fixed buffer that long trails overran (0018)
+- [x] Measured on the console at 1008 MHz, on the screen, sound on: in play 11.2 ms a frame, upstream's demo 13.5,
+      two views 15.4; worst frames 24 to 31 ms with one view, 35 to 43 with two. The same state hashes; the
+      pictures bit for bit what the renderer drew before; the test VM's 28 checks pass
+- [x] My second play test (2026-11-23), with this build on the console: much smoother than M3's
+- [ ] Not done, not needed for the target: profile-guided optimisation, and measuring the 1296 MHz clock
 
 Not needed: the sound mixer (M1: 0.6 ms).
 
@@ -391,8 +395,8 @@ Not needed: the sound mixer (M1: 0.6 ms).
 
 - [ ] Menus re-laid out and trimmed, HUD sizes for 240 pixels: the list is in [m2-picture.md](m2-picture.md).
       Default arena size chosen by play
-- [ ] Two players: the two-view layout at 240×240, both players' buttons, the HUD in each view, its speed measured
-      (the scene is drawn twice into half the pixels each)
+- [ ] Two players: the two-view layout at 240×240, the HUD in each view (both players' buttons are in since M3).
+      Its speed is 15.4 ms a frame after M4, with worst frames of 35 to 43 ms: to bring under 33
 - [ ] The FunKey menu on the Menu button; Instant Play; a power-off during loading. (The controls as settled and
       the power-off itself are in since M3.) Left and Right stepping list values in the game's menus; Quit quitting
       at once (upstream shows its credits and waits for a button: the play test's session sat there 14 minutes)
@@ -400,6 +404,9 @@ Not needed: the sound mixer (M1: 0.6 ms).
 - [ ] Final icons
 - [ ] README written from the baseline's skeleton, with its "How it's made" section; `docs/` write-ups
 - [ ] Kit and release scripts
+- [ ] Small things found on the way: a bound for upstream's unchecked count of trail segments (`newTrail()`);
+      whether the FunKey menu still needs OVERCLOCK now that 60 is reached at 1008 MHz; the detail menu's label
+      "small screen"
 
 ### M6: release
 

@@ -83,7 +83,10 @@ typedef struct sgl_teximage {
     int w, h;               /* 0: not defined */
     GLenum internal;        /* GL_RGB or GL_RGBA (the internal format asked for) */
     unsigned char *texels;  /* w * h texels of 8-bit RGBA, row 0 first as uploaded (t = 0) */
+    unsigned short *rgb565; /* the same texels as RGB565 (truncated), for a level without alpha; else NULL */
     int has_alpha;          /* a texel with alpha under 255 */
+    int constant;           /* every texel the same: constant_texel */
+    unsigned constant_texel; /* red | green << 8 | blue << 16 | alpha << 24 */
 } sgl_teximage;
 
 typedef struct sgl_texture {
@@ -92,6 +95,8 @@ typedef struct sgl_texture {
     GLenum min_filter, mag_filter;
     GLenum wrap_s, wrap_t;
     int has_alpha;          /* some level has a texel with alpha under 255: blending it is not opaque */
+    int constant;           /* every texel of every level the same: constant_texel (as sgl_teximage) */
+    unsigned constant_texel;
     int complete;           /* complete for its filters (else texturing with it is off); -1: not yet known */
     unsigned uploads;       /* glTexImage2D calls */
 } sgl_texture;
@@ -169,8 +174,8 @@ typedef struct sgl_cvert {
     float x, y, z, w;        /* clip coordinates */
     unsigned clip;           /* SGL_CLIP_* planes the vertex is outside of */
     unsigned flags;          /* SGL_CV_*: what is worked out below */
-    float obj[4];            /* object position */
-    float nrm[3];            /* object normal */
+    float obj[4];            /* object position (kept only for a draw call with lighting or fog, which read it) */
+    float nrm[3];            /* object normal (the same) */
     float col[4];            /* colour, RGBA as given (or, with SGL_CV_FINAL, the colour to draw with); unclamped */
     float s, t;              /* texture coordinates */
     float win[4];            /* window x, y (downwards), z and 1/w (SGL_CV_WIN) */
@@ -247,18 +252,22 @@ struct softgl_context {
     /* current vertex attributes */
     float color[4], normal[3], texcoord[2];
 
-    /* immediate mode: the vertices of the open glBegin, after the vertex stage */
+    /* immediate mode: the vertices of the open glBegin, after the vertex stage, and what the stage takes from the
+       state, which cannot change before glEnd (the matrix, whether the object position and normal are kept) */
     int in_begin;
     GLenum begin_mode;
     sgl_cvert *imm;
     int imm_count, imm_cap;
+    const float *imm_mvp;
+    int imm_keep;
 
     /* vertex arrays, and glDrawElements' transformed vertices (xf, stamped with the call they belong to) and its
        indices into them */
     sgl_array vertex_array, normal_array, color_array, texcoord_array;
     sgl_cvert *xf;
     unsigned *xf_stamp;
-    int xf_cap, xf_stamp_cap;
+    int *xf_list;               /* the slots of xf a call puts through the vertex stage */
+    int xf_cap, xf_stamp_cap, xf_list_cap;
     unsigned xf_serial;
     int *idx;
     int idx_cap;
@@ -330,12 +339,7 @@ const float *sgl_modelview(const struct softgl_context *c);
 /* projection * modelview, kept up to date */
 const float *sgl_mvp(struct softgl_context *c);
 
-/* ---- the vertex stage and primitives (vertex.c, prim.c) -------------------------------------------------------- */
-
-/* Runs one vertex through the vertex stage: object position (x, y, z, w) with its colour, texture coordinates and
-   normal to a clip-space vertex with its outcode */
-void sgl_vertex_stage(struct softgl_context *c, const float *pos, const float *col, const float *tex, const float *nrm,
-                      sgl_cvert *out);
+/* ---- primitives (prim.c) ---------------------------------------------------------------------------------------- */
 
 /* Assembles and draws the primitives of one draw call: 'mode' over n positions, the k-th vertex being
    verts[idx ? idx[k] : k]. nxf: the vertices that went through the vertex stage for it (statistics). The vertices

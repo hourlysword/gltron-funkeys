@@ -18,10 +18,15 @@ settings.display_type = 3
 settings.playEffects = 1
 settings.playMusic = 1
 
--- Textures sampled at their nearest texel (upstream's switch for software rendering): nearly twice the pictures a
--- second of bilinear filtering on the console as the renderer stands (22 against 13 in play, 1008 MHz). To be
--- settled on the console's own screen once the renderer is tuned.
+-- Textures sampled at their nearest texel (upstream's switch for software rendering): much cheaper than bilinear
+-- filtering, and on the console's own screen the grain it gives the far floor was judged fine.
 settings.softwareRendering = 1
+
+-- The cycles' detail for a small screen, a level this port adds to upstream's four: the 431-triangle model for the
+-- cycles within 30 units of the camera (the player's own, behind which the camera sits), the 126-triangle one beyond,
+-- never the 1,189-triangle one, and every shadow from the 126-triangle model. At 240x240 the cycles look as with
+-- upstream's default ("high"), and a frame in play sends 4,900 vertices instead of 11,700.
+settings.lod = 4
 
 -- The buttons arrive as keys: Up u, Down d, Left l, Right r, A a, B b, X x, Y y, L m, R n, Start s, Fn k, Menu q.
 -- Start, Fn, Menu and X have uses of their own (src/funkey/keys.c). The rest are bound in upstream's way, a table

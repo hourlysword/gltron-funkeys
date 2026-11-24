@@ -14,8 +14,9 @@
  * sgl_span_generic is correct for every pipe. A specialised span function serves one combination of the pipe's
  * fields; it must give bit for bit what sgl_span_generic gives for that combination (SOFTGL_CHECK_SPANS=1 compares
  * them span by span), and sgl_span_choose() chooses it. The pipe is filled once per draw state, except for the
- * texture level, the filter and the opaque and persp flags, which are per triangle: the choice depends on the draw
- * state and those two flags only.
+ * texture level, the filter and the opaque, persp and flat flags (with the flat colour), which are per triangle: the
+ * choice depends on the draw state and those only, never on the level, so that a level chosen again per span keeps
+ * the function right.
  *
  * Fixed point: depth 24.8 (the pixel's depth is z >> 8, rounding already in z; clamped to 0..65535); colours 16.16
  * of 0..255 (c >> 16, rounding already in c; clamped to 0..255); texel coordinates 16.16 of the level's texels.
@@ -61,6 +62,15 @@ enum {
 /* Fog as the pipe does it */
 enum { SGL_FOG_NONE, SGL_FOG_LINEAR, SGL_FOG_EXP, SGL_FOG_EXP2 };
 
+/* What a span function reads of a span besides its place (color, depth, x, y, n): the pipe's needs. The rasteriser
+   works out only those values; the others keep whatever they held. */
+#define SGL_NEEDS_Z 0x01  /* z, dz */
+#define SGL_NEEDS_C 0x02  /* c, dc */
+#define SGL_NEEDS_CW 0x04 /* cw, dcw */
+#define SGL_NEEDS_W 0x08  /* iw, diw */
+#define SGL_NEEDS_ST 0x10 /* s, ds, t, dt */
+#define SGL_NEEDS_F 0x20  /* f, df */
+
 typedef struct sgl_pipe sgl_pipe;
 typedef int (*sgl_span_fn)(const sgl_pipe *p, const sgl_span *sp);
 
@@ -75,17 +85,29 @@ struct sgl_pipe {
     int fog;                 /* SGL_FOG_* */
     float fog_start, fog_end, fog_scale, fog_density; /* fog_scale: 1 / (end - start) */
     int fog_rgb[3];          /* the fog colour, 0..255 */
+    int wrap_s, wrap_t;      /* SGL_WRAP_* */
+    int nearest;             /* the texture is sampled nearest at every level and scale (both filters nearest) */
+    int tex_alpha;           /* the texture has a texel with alpha under 255 (in any level) */
+    int tex_const;           /* sampling the texture gives tex_texel wherever it samples (sgl_texture's constant) */
+    uint32_t tex_texel;      /* red | green << 8 | blue << 16 | alpha << 24 */
     /* per triangle (or line, or point) */
     const unsigned char *texels; /* the level sampled, 8-bit RGBA rows */
+    const uint16_t *texels565;   /* the same as RGB565 (truncated); NULL when the texture has alpha */
     int tw, th;              /* its size, powers of two */
-    int wrap_s, wrap_t;      /* SGL_WRAP_* */
     int linear;              /* bilinear filtering (else nearest) */
     int opaque;              /* every fragment has alpha 255: GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA leaves the source */
     int persp;               /* the colour is interpolated perspective correct (from cw), else linearly (from c) */
+    int flat;                /* the colour is the same in every span, with no step (persp off): rgba */
+    int rgba[4];             /* that colour, 0..255 each, as the span function takes it from c */
     /* set by sgl_span_choose() from the above */
     int eblend;              /* the blending done: blend, or SGL_BLEND_NONE where the opaque flag allows */
+    int frag[4];             /* the fragment, where it is the same at every pixel (flat, no fog, a constant texel) */
+    uint16_t frag565;        /* frag as RGB565 */
+    int reads;               /* SGL_NEEDS_*: what the span function chosen reads of a span */
+    int needs;               /* what the rasteriser works out for it: reads, or all the generic function reads where
+                                SOFTGL_CHECK_SPANS runs that too */
     sgl_span_fn fn;          /* the span function */
-    sgl_span_fn checked;     /* SOFTGL_CHECK_SPANS: the specialised function fn compares with the generic one */
+    sgl_span_fn checked;     /* SOFTGL_CHECK_SPANS, SOFTGL_SPAN_COUNTS: the function fn checks or counts */
 };
 
 /* Settles eblend and chooses fn: a specialised span function where there is one, else sgl_span_generic */
@@ -93,6 +115,14 @@ void sgl_span_choose(sgl_pipe *p);
 
 /* Correct for every pipe */
 int sgl_span_generic(const sgl_pipe *p, const sgl_span *sp);
+
+/* The name of the span function a pipe draws with (its fn, or the function SOFTGL_CHECK_SPANS checks), for tests
+   and statistics */
+const char *sgl_span_name(const sgl_pipe *p);
+
+/* Overwrites what a span function does not read (reads: SGL_NEEDS_*) with values no drawing could use, for checking
+   that it does not */
+void sgl_span_spoil(sgl_span *sp, int reads);
 
 /* One pixel of a line or a point: the depth test against *zbuf with depth zi (0..65535), then the pixel pipeline
    with colour rgba (0..255 each), texel coordinates u, v (16.16 of the level) and the fog coordinate fc. Returns

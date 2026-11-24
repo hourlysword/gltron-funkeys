@@ -4,11 +4,15 @@
  * environment, and completeness. Every level is kept as 8-bit RGBA whatever the upload's format (alpha 255 for a
  * GL_RGB internal format), and each texture notes whether any of its texels has alpha under 255, so that blending
  * with an opaque texture can take an opaque path later. GL_TEXTURE_2D is the only target; borders are not supported.
+ *
+ * For the span functions (span.c) the upload also notes whether a level's texels are all one colour (the sky's are:
+ * sampling it is then a constant, whatever the coordinates and the filter) and keeps an RGB565 copy of each level
+ * without alpha, the colour a span writes where the texel is the fragment's colour as it is (the floor, the walls).
  */
 #include <stdlib.h>
 #include <string.h>
 
-#include "sgl_internal.h"
+#include "sgl_raster.h"
 
 /* ---- the table of named textures: open addressing, linear probing ---------------------------------------------- */
 
@@ -99,7 +103,9 @@ static void free_levels(sgl_texture *t)
     int i;
     for (i = 0; i < SGL_MAX_TEXTURE_LEVELS; i++) {
         free(t->level[i].texels);
+        free(t->level[i].rgb565);
         t->level[i].texels = NULL;
+        t->level[i].rgb565 = NULL;
     }
 }
 
@@ -229,8 +235,10 @@ void glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei widt
     sgl_texture *t;
     sgl_teximage *img;
     unsigned char *texels = NULL;
-    size_t bpp, stride;
-    int x, y, i, alpha = 0;
+    unsigned short *rgb565 = NULL;
+    size_t bpp, stride, k, n = 0;
+    int x, y, i, alpha = 0, constant = 0, first = -1;
+    unsigned constant_texel = 0;
     SGL_CONTEXT(c);
     SGL_OUTSIDE_BEGIN(c, "glTexImage2D");
     if (target != GL_TEXTURE_2D || (format != GL_RGB && format != GL_RGBA) || type != GL_UNSIGNED_BYTE) {
@@ -277,18 +285,54 @@ void glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei widt
                 src += bpp;
             }
         }
+        /* all one colour? */
+        n = (size_t) width * (size_t) height;
+        constant = 1;
+        for (k = 1; k < n && constant; k++)
+            constant = texels[k * 4] == texels[0] && texels[k * 4 + 1] == texels[1] &&
+                       texels[k * 4 + 2] == texels[2] && texels[k * 4 + 3] == texels[3];
+        constant_texel = (unsigned) texels[0] | (unsigned) texels[1] << 8 | (unsigned) texels[2] << 16 |
+                         (unsigned) texels[3] << 24;
+        if (!alpha) {
+            rgb565 = (unsigned short *) malloc(n * sizeof(*rgb565));
+            if (!rgb565) {
+                free(texels);
+                sgl_error(c, SGL_OUT_OF_MEMORY, "glTexImage2D");
+                return;
+            }
+            for (k = 0; k < n; k++)
+                rgb565[k] = SGL_RGB565(texels[k * 4], texels[k * 4 + 1], texels[k * 4 + 2]);
+        }
     }
     t = c->tex_bound;
     img = &t->level[level];
     free(img->texels);
+    free(img->rgb565);
     img->w = width;
     img->h = height;
     img->internal = internal;
     img->texels = texels;
+    img->rgb565 = rgb565;
     img->has_alpha = alpha;
+    img->constant = constant;
+    img->constant_texel = constant_texel;
     t->has_alpha = 0;
     for (i = 0; i < SGL_MAX_TEXTURE_LEVELS; i++)
         t->has_alpha |= t->level[i].texels && t->level[i].has_alpha;
+    /* constant when every level there is has the same one colour */
+    t->constant = 0;
+    for (i = 0; i < SGL_MAX_TEXTURE_LEVELS; i++) {
+        const sgl_teximage *l = &t->level[i];
+        if (!l->texels)
+            continue;
+        if (first < 0) {
+            first = i;
+            t->constant = l->constant;
+            t->constant_texel = l->constant_texel;
+        } else if (!l->constant || l->constant_texel != t->constant_texel) {
+            t->constant = 0;
+        }
+    }
     t->complete = -1;
     t->uploads++;
     SGL_DIRTY(c);

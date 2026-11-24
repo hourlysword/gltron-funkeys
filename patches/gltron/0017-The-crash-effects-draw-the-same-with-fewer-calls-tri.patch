@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 01:57:56 -0500
+Subject: [PATCH] The crash effects draw the same with fewer calls, triangles
+ and pixels
+
+- The exploding model: one glBegin/glEnd for each material, each
+  triangle's offset added to its vertices, where every triangle had a
+  matrix pushed, translated and popped around it. Nothing is sent when
+  the explosion's box is outside the view.
+- The shockwaves: each wave is one quad strip 0.2 wide, where 25 strips
+  0.008 wide covered the same band. A wave outside the view is not sent.
+- The impact glow: its quad starts at the first row of the texture that
+  is not transparent in the game's art (the upper half of a disc), not at
+  the texture's bottom.
+---
+ src/video/explosion.c | 45 ++++++++++++++++++++++++++++---------------
+ src/video/model.c     | 35 +++++++++++++++++++++++++--------
+ 2 files changed, 56 insertions(+), 24 deletions(-)
+
+diff --git a/src/video/explosion.c b/src/video/explosion.c
+index 7922532..dee20f5 100644
+--- a/src/video/explosion.c
++++ b/src/video/explosion.c
+@@ -15,24 +15,33 @@
+ 
+ /* draw a single semi-circular shockwave of a given radius */
+ static void drawWave(double radius) {
+-  int i, j;
++  int j;
+   double angle;
+-  double delta_radius = SHOCKWAVE_WIDTH / SHOCKWAVE_SEGMENTS;
++  double outer_radius = radius + SHOCKWAVE_WIDTH;
+   double delta_angle = (180.0 / SHOCKWAVE_SEGMENTS) * (PI/180);
+   double start_angle = 270.0 * (PI/180);
+-  
+-  for (i = 0; i < SHOCKWAVE_SEGMENTS; i++) {
+-    glBegin(GL_QUAD_STRIP);
+-    angle = start_angle;
+-    for (j = 0; j <= SHOCKWAVE_SEGMENTS; j++) {
+-      glVertex2d((radius + delta_radius) * sin(angle),
+-          (radius + delta_radius) * cos(angle));
+-      glVertex2d(radius * sin(angle), radius * cos(angle));
+-      angle += delta_angle;
+-    }
+-    glEnd();
+-    radius += delta_radius;
++  vec3 vMin, vSize;
++
++  /* a wave wholly outside the view is not sent */
++  vMin.v[0] = -outer_radius;
++  vMin.v[1] = 0;
++  vMin.v[2] = 0;
++  vSize.v[0] = 2 * outer_radius;
++  vSize.v[1] = outer_radius;
++  vSize.v[2] = 0;
++  if(!isBoxInView(&vMin, &vSize))
++    return;
++
++  /* the band as one strip: drawn as SHOCKWAVE_SEGMENTS narrower strips side
++     by side, it covered the same pixels with that many times the triangles */
++  glBegin(GL_QUAD_STRIP);
++  angle = start_angle;
++  for (j = 0; j <= SHOCKWAVE_SEGMENTS; j++) {
++    glVertex2d(outer_radius * sin(angle), outer_radius * cos(angle));
++    glVertex2d(radius * sin(angle), radius * cos(angle));
++    angle += delta_angle;
+   }
++  glEnd();
+ }
+ 
+ static void drawShockwaves(float radius) {
+@@ -107,6 +116,10 @@ static void drawSpires(float radius) {
+ 
+ #define GLOW_START_OPACITY 1.2f
+ #define GLOW_INTENSITY 1.0f
++/* The impact texture's glow is a half disc standing on its middle row: below
++   this height in it (with one transparent row to spare for filtering) every
++   texel is transparent, so the quad is drawn from there up */
++#define GLOW_BOTTOM 0.4375f
+ 
+ static void drawImpactGlow(float glow_radius) {
+ 
+@@ -123,8 +136,8 @@ static void drawImpactGlow(float glow_radius) {
+   glColor4f(GLOW_INTENSITY, GLOW_INTENSITY, GLOW_INTENSITY, opacity);
+   glDepthMask(0);
+   glBegin(GL_POLYGON);
+-  glTexCoord2f(0.0, 0.0); glVertex2f(-1.0, -1.0);
+-  glTexCoord2f(1.0, 0.0); glVertex2f(1.0, -1.0);
++  glTexCoord2f(0.0, GLOW_BOTTOM); glVertex2f(-1.0, 2 * GLOW_BOTTOM - 1);
++  glTexCoord2f(1.0, GLOW_BOTTOM); glVertex2f(1.0, 2 * GLOW_BOTTOM - 1);
+   glTexCoord2f(1.0, 1.0); glVertex2f(1.0, 1.0);
+   glTexCoord2f(0.0, 1.0); glVertex2f(-1.0, 1.0);
+   glEnd();
+diff --git a/src/video/model.c b/src/video/model.c
+index 30d10be..2543efb 100644
+--- a/src/video/model.c
++++ b/src/video/model.c
+@@ -323,6 +323,22 @@ void drawModelExplosion(Mesh *pMesh, float fRadius) {
+     { -0.04f, 0.04f, 0.02f }
+   };
+ 
++  /* a triangle flies at most 1.1 * fRadius along each axis (its normal and
++     one of the vectors above), and only upwards: nothing to send when all of
++     that is outside the view */
++  {
++    vec3 vMin, vSize;
++    float fFlight = 1.1f * fRadius;
++    vMin.v[0] = pMesh->BBox.vMin.v[0] - fFlight;
++    vMin.v[1] = pMesh->BBox.vMin.v[1] - fFlight;
++    vMin.v[2] = pMesh->BBox.vMin.v[2];
++    vSize.v[0] = pMesh->BBox.vSize.v[0] + 2 * fFlight;
++    vSize.v[1] = pMesh->BBox.vSize.v[1] + 2 * fFlight;
++    vSize.v[2] = pMesh->BBox.vSize.v[2] + fFlight;
++    if(!isBoxInView(&vMin, &vSize))
++      return;
++  }
++
+   for(i = 0; i < pMesh->nMaterials; i++) {
+     glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT,
+         pMesh->pMaterials[i].ambient);
+@@ -333,27 +349,30 @@ void drawModelExplosion(Mesh *pMesh, float fRadius) {
+     glMaterialf(GL_FRONT, GL_SHININESS,
+         pMesh->pMaterials[i].shininess);
+ 
++    /* each triangle's vertices are moved here, which draws the same as a
++       translation of its own and needs no matrix and no glBegin()/glEnd()
++       for every triangle */
++    glBegin(GL_TRIANGLES);
+     for(j = 0; j < pMesh->pnFaces[i]; j++) {
+ 
+       float *normal, *vertex;
++      float offset[3];
+ 
+       normal = pMesh->pNormals + 3 * pMesh->ppIndices[i][3 * j];
+ 
+-      glPushMatrix();
+-      glTranslatef(fRadius * (*(normal + 0) + vectors[j % EXP_VECTORS][0]),
+-          fRadius * (*(normal + 1) + vectors[j % EXP_VECTORS][1]),
+-          fabsf(fRadius * (*(normal + 2) + vectors[j % EXP_VECTORS][2]) ));
+-      glBegin(GL_TRIANGLES);
++      offset[0] = fRadius * (*(normal + 0) + vectors[j % EXP_VECTORS][0]);
++      offset[1] = fRadius * (*(normal + 1) + vectors[j % EXP_VECTORS][1]);
++      offset[2] = fabsf(fRadius * (*(normal + 2) + vectors[j % EXP_VECTORS][2]) );
+       for(k = 0; k < 3; k++) {
+         normal = pMesh->pNormals + 3 * pMesh->ppIndices[i][3 * j + k];
+         vertex = pMesh->pVertices + 3 * pMesh->ppIndices[i][3 * j + k];
+ 
+         glNormal3fv(normal);
+-        glVertex3fv(vertex);
++        glVertex3f(vertex[0] + offset[0], vertex[1] + offset[1],
++                   vertex[2] + offset[2]);
+       }
+-      glEnd();
+-      glPopMatrix();
+     }
++    glEnd();
+     polycount += pMesh->pnFaces[i];
+   }
+ }

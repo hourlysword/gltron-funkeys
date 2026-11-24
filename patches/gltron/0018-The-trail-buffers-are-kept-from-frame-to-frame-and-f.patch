@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 01:57:56 -0500
+Subject: [PATCH] The trail buffers are kept from frame to frame and fit any
+ trail
+
+getTrailMesh() built a mesh with ten allocations for every player in
+every frame, and its index buffer had a fixed 1,000 entries, which a
+trail of about 155 segments overran. One mesh is kept now and grown to
+what the trail needs.
+---
+ src/include/video/trail_geometry.h |  1 +
+ src/video/gamegraphics.c           | 20 ++++----------------
+ src/video/trail.c                  | 22 +++++-----------------
+ src/video/trail_geometry.c         | 27 +++++++++++++++++++++++++++
+ 4 files changed, 37 insertions(+), 33 deletions(-)
+
+diff --git a/src/include/video/trail_geometry.h b/src/include/video/trail_geometry.h
+index e6c747b..10afe71 100644
+--- a/src/include/video/trail_geometry.h
++++ b/src/include/video/trail_geometry.h
+@@ -18,6 +18,7 @@ void storeVertex(TrailMesh *pMesh, int offset,
+ 								 segment2 *s, float t, float fFloor, float fTop,
+ 								 float fSegLength, float fTotalLength);
+ void storeIndices(TrailMesh *pMesh, int indexOffset, int vertexOffset);
++TrailMesh* getTrailMesh(Player *pPlayer);
+ void trailGeometry(Player *pPlayer, PlayerVisual *pV,
+ 									 TrailMesh *pMesh,
+ 								 int *pVertexOffset, int *pIndexOffset);
+diff --git a/src/video/gamegraphics.c b/src/video/gamegraphics.c
+index 1c0ba56..41b9c07 100644
+--- a/src/video/gamegraphics.c
++++ b/src/video/gamegraphics.c
+@@ -412,32 +412,20 @@ void drawCam(Player *p, PlayerVisual* pV) {
+   glPolygonOffset(1,1);
+ 
+ 	{
+-		TrailMesh mesh;
+-		mesh.pVertices = (vec3*) malloc(1000 * sizeof(vec3));
+-		mesh.pNormals = (vec3*) malloc(1000 * sizeof(vec3));
+-		mesh.pColors = (unsigned char*) malloc(1000 * 4 * sizeof(float));
+-		mesh.pTexCoords = (vec2*) malloc(1000 * sizeof(vec2));
+-		mesh.pIndices = (unsigned short*) malloc(1000 * 2);
+-
+ 		for(i = 0; i < game->players; i++) {
+ 			if (game->player[i].data->trail_height > 0 ) {
++				TrailMesh *mesh = getTrailMesh(game->player + i);
+ 				int vOffset = 0;
+ 				int iOffset = 0;
+-				mesh.iUsed = 0;
+ 				trailGeometry(game->player + i, gPlayerVisuals + i,
+-											&mesh, &vOffset, &iOffset);
++											mesh, &vOffset, &iOffset);
+ 				bowGeometry(game->player + i, gPlayerVisuals + i,
+-										&mesh, &vOffset, &iOffset);
++										mesh, &vOffset, &iOffset);
+ 				trailStatesNormal(game->player + i, gScreen->textures[TEX_DECAL]);
+-				trailRender(&mesh);
++				trailRender(mesh);
+ 				trailStatesRestore();
+ 			}
+ 		}
+-		free(mesh.pVertices);
+-		free(mesh.pNormals);
+-		free(mesh.pColors);
+-		free(mesh.pTexCoords);
+-		free(mesh.pIndices);
+ 	}
+ 
+   glDisable(GL_POLYGON_OFFSET_FILL);
+diff --git a/src/video/trail.c b/src/video/trail.c
+index 264204f..c89d68c 100644
+--- a/src/video/trail.c
++++ b/src/video/trail.c
+@@ -191,25 +191,13 @@ void drawTrailShadow(Player* p, PlayerVisual *pV) {
+ 		int vOffset = 0;
+ 		int iOffset = 0;
+ 
+-		TrailMesh mesh;
+-		mesh.pVertices = (vec3*) malloc(1000 * sizeof(vec3));
+-		mesh.pNormals = (vec3*) malloc(1000 * sizeof(vec3));
+-		mesh.pColors = (unsigned char*) malloc(1000 * 4 * sizeof(float));
+-		mesh.pTexCoords = (vec2*) malloc(1000 * sizeof(vec2));
+-		mesh.pIndices = (unsigned short*) malloc(1000 * 2);
+-		mesh.iUsed = 0;
+-		
+-		trailGeometry(p, pV, &mesh, &vOffset, &iOffset);
+-		bowGeometry(p, pV, &mesh, &vOffset, &iOffset);
++		TrailMesh *mesh = getTrailMesh(p);
++
++		trailGeometry(p, pV, mesh, &vOffset, &iOffset);
++		bowGeometry(p, pV, mesh, &vOffset, &iOffset);
+ 		trailStatesShadowed();
+-		trailRender(&mesh);
++		trailRender(mesh);
+ 		// no states restore, because we're drawing shadowed geometry
+-
+-		free(mesh.pVertices);
+-		free(mesh.pNormals);
+-		free(mesh.pColors);
+-		free(mesh.pTexCoords);
+-		free(mesh.pIndices);
+ 	}
+ 
+   /* restore */
+diff --git a/src/video/trail_geometry.c b/src/video/trail_geometry.c
+index c045822..9b7b023 100644
+--- a/src/video/trail_geometry.c
++++ b/src/video/trail_geometry.c
+@@ -110,6 +110,33 @@ int cmpdir(segment2 *s1, segment2 *s2) {
+ 	return 1;
+ }
+ 
++/*
++	getTrailMesh() returns the buffers trailGeometry() and bowGeometry() fill
++	for a player's trail, emptied. They are kept from one frame to the next,
++	and grow when a trail needs more room than they have: a trail of n
++	segments takes at most 4 n + 8 vertices and 6 n + 12 indices, its bow 22
++	vertices and 60 indices more.
++*/
++TrailMesh* getTrailMesh(Player *pPlayer) {
++	static TrailMesh mesh;
++	static int segments = -1; /* the longest trail the buffers can hold */
++
++	if(pPlayer->data->trailOffset > segments) {
++		int vertices, indices;
++		segments = pPlayer->data->trailOffset + 100;
++		vertices = 4 * segments + 30;
++		indices = 6 * segments + 72;
++		mesh.pVertices = (vec3*) realloc(mesh.pVertices, vertices * sizeof(vec3));
++		mesh.pNormals = (vec3*) realloc(mesh.pNormals, vertices * sizeof(vec3));
++		mesh.pTexCoords = (vec2*) realloc(mesh.pTexCoords, vertices * sizeof(vec2));
++		mesh.pColors = (unsigned char*) realloc(mesh.pColors, vertices * 4);
++		mesh.pIndices = (unsigned short*) realloc(mesh.pIndices, indices * 2);
++		mesh.iSize = vertices;
++	}
++	mesh.iUsed = 0;
++	return &mesh;
++}
++
+ void trailGeometry(Player *pPlayer, PlayerVisual* pV,
+ 									 TrailMesh *pMesh,
+ 									 int *pvOffset, int *piOffset) {
