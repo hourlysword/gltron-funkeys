@@ -13,7 +13,11 @@ second with nearest filtering (the default) and 13 to 17 with bilinear. My first
 speaker, two players and the power button all work, and nearest filtering is fine on the real screen. M4
 (docs/m4-speed.md), 2026-11-23: the game sends a quarter of the vertices and the renderer has a function for each
 kind of pixel; a frame in play is 11 ms on the console, 89 pictures a second in the timed round and the layer's
-60 in play. Next: M5.
+60 in play. M5 (docs/m5-fit-for-the-screen.md), also that day: menus and HUD laid out for 240 pixels, two layouts
+for two players, the buttons rebound from the game's menu, the FunKey menu, Instant Play, the final icons, the
+README and the kit and release scripts; a round holds 60 with one player and with two. My play test of the M5
+build, 2026-11-24: the text is readable on the real screen, two players side by side works well, the FunKey menu's
+volume and brightness work, and a power-off in a round comes back at the game's title. Next: M6.
 
 Numbers are marked *(upstream)* when they come from GLtron's source or its packagers, *(console)* when measured on a
 FunKey S in my other FunKey S projects, and *(estimate)* when they are guesses that a milestone below replaces with
@@ -132,7 +136,7 @@ where setup cost dominates.
 ```
         GMenu2X or RetroFE + opkrun (OPK mounted at /opk)
                          |
-                         v  opk/gltron.sh (data dir, logs, amplifier on, clock restored at exit)
+                         v  opk/gltron.sh (the game's folder, its log, the game's PID recorded)
  +-----------------------------------------------------------------------------+
  | gltron: upstream 0.70 + patches/gltron                                      |
  |  src/ (game, AI, menus in Lua 4.0, drawing code)      almost unchanged      |
@@ -146,7 +150,7 @@ where setup cost dominates.
  |  immediate mode, arrays       |  |    FBIOPAN once per picture              |
  |  clip, cull, project          |  |  keys: the FunKey's buttons              |
  |  spans (NEON), RGB565 + Z16   |  |  power-off takeover, amplifier, volume,  |
- +---------------+---------------+  |    brightness, CPU clock, logs           |
+ +---------------+---------------+  |    brightness, Instant Play, logs        |
                  | 240x240 RGB565   |  the FunKey menu                         |
                  +----------------->|  sound: (L+R)/2 to the right channel     |
                                     +------------------------------------------+
@@ -210,8 +214,9 @@ where setup cost dominates.
   buttons turn for player 2 (Y and A here, the left and right ones) is checked at the play test.
 * **Stretch goal: the buttons rebound from the game's menu.** Upstream has a key-configuration menu to build on;
   it would show the FunKey's button names.
-* **The FunKey menu:** VOLUME, BRIGHTNESS, SHOW FPS, OVERCLOCK, EXIT GAME, adapted from my other FunKey S projects
-  (SDL 1.2, C). No save and load items: a round lasts a minute or two and the game has nothing to save in it.
+* **The FunKey menu:** VOLUME, BRIGHTNESS, SHOW FPS, EXIT GAME, adapted from my other FunKey S projects (SDL 1.2,
+  C). No save and load items: a round lasts a minute or two and the game has nothing to save in it. The OVERCLOCK
+  item first planned was dropped in M5: the game holds 60 pictures a second at the console's normal clock.
 * **Power-off:** settings written, exit inside the console's 0.1 s. Instant Play reopens the game at its title.
 * **Data on the card:** `/mnt/FunKey/gltron/` holds the settings file and `logs/`. The game's data is read from the
   OPK.
@@ -233,7 +238,7 @@ where setup cost dominates.
 | Speaker on the right channel only; the codec plays at 44,062.5 Hz; the amplifier is switched off by RetroFE | (L+R)/2 to the right, amplifier on at start and off in the menu |
 | Power-off gives 0.1 s | signal thread, settings saved, exit, watchdog |
 | The in-game menu in the style of the console's own emulators | `src/funkey/menu.c` |
-| 1296 MHz needs the K=2, M=1 PLL factors; +20–30% | OVERCLOCK in the menu, the launcher restores the clock |
+| 1296 MHz needs the K=2, M=1 PLL factors; +20–30% | not used: 60 is reached at 1008 MHz |
 | A7 tuning: divisions are slow, prefetch ahead of NEON loops, time gains are smaller than instruction-count gains | M4 |
 | A FunKey-like VM (SDL 1.2 on a 240×240 framebuffer, fake buttons, stand-ins for the console's commands) | every OPK before the console |
 | Instruction counts per function under QEMU; profile-guided optimisation, +4–5% | M1, M2, M4 |
@@ -391,22 +396,32 @@ was about 17 ms. It is 11 ms: 89 pictures a second in the timed round, the 60 th
 
 Not needed: the sound mixer (M1: 0.6 ms).
 
-### M5: fit for the screen, and polish
+### M5: fit for the screen, and polish (done 2026-11-23: [m5-fit-for-the-screen.md](m5-fit-for-the-screen.md))
 
-- [ ] Menus re-laid out and trimmed, HUD sizes for 240 pixels: the list is in [m2-picture.md](m2-picture.md).
-      Default arena size chosen by play
-- [ ] Two players: the two-view layout at 240×240, the HUD in each view (both players' buttons are in since M3).
-      Its speed is 15.4 ms a frame after M4, with worst frames of 35 to 43 ms: to bring under 33
-- [ ] The FunKey menu on the Menu button; Instant Play; a power-off during loading. (The controls as settled and
-      the power-off itself are in since M3.) Left and Right stepping list values in the game's menus; Quit quitting
-      at once (upstream shows its credits and waits for a button: the play test's session sat there 14 minutes)
-- [ ] Stretch: the buttons rebound from the game's menu
-- [ ] Final icons
-- [ ] README written from the baseline's skeleton, with its "How it's made" section; `docs/` write-ups
-- [ ] Kit and release scripts
-- [ ] Small things found on the way: a bound for upstream's unchecked count of trail segments (`newTrail()`);
-      whether the FunKey menu still needs OVERCLOCK now that 60 is reached at 1008 MHz; the detail menu's label
-      "small screen"
+- [x] Menus re-laid out and trimmed, HUD sizes for 240 pixels (patches 0021, 0022, 0026, 0029): text from copies
+      of upstream's fonts made for each size, nothing under 8 pixels high; the score, the map, the messages and the
+      pause band each in a place of their own
+- [x] Two players (0027): one view above the other or side by side, chosen in the game's menu, the views filling
+      the screen with the HUD in each. 15.0 ms a frame in the timed round in either layout, worst frames 25 to 30
+      ms one above the other and 22 to 34 side by side; a scripted round holds 60
+- [x] The FunKey menu on the Menu button (VOLUME, BRIGHTNESS, SHOW FPS, EXIT GAME; no OVERCLOCK: 60 is reached at
+      1008 MHz); Instant Play; a power-off during loading. Left and Right step list values (0023); Quit quits at
+      once and the credits have an item (0024)
+- [x] The buttons rebound from the game's menu (0025), for one player and for two: the stretch goal
+- [x] Final icons, made from a frame of the game's own demo drawn by the port (`opk/make-icons.sh`)
+- [x] README written from the baseline's skeleton, with its "How it's made" section; this write-up
+- [x] Kit and release scripts (`scripts/funkey/make-kit.sh`, `make-release.sh`)
+- [x] Small things: a trail's bound (0028); the detail menu's label is "small"
+- [x] The long frames left after M4 were FunKey-OS's battery check taking the CPU every 2 s: the game runs at
+      nice -10 on the console, and the worst frames of a timed round fell from 24 to 31 ms to 20 to 24 with one
+      view. A fault since M3 fixed on the way: the watchdog could power off with the settings file half written
+- [x] The test VM: 89 checks, 61 of them new (the FunKey menu, Instant Play with a second boot, a power-off with
+      the menu open and one during loading), all passing on the final OPK
+- [x] My play test (2026-11-24): the text all readable on the real screen, two players side by side, VOLUME and
+      BRIGHTNESS in the FunKey menu, and a power-off in the middle of a round coming back at the game's title, all
+      as they should be
+- [ ] Left open: which two-player layout is the default, the default arena size, a power-off during loading on
+      the console itself
 
 ### M6: release
 

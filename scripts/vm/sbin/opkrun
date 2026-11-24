@@ -3,8 +3,10 @@
 # Stand-in for FunKey-OS's opkrun in the test VM: mounts the OPK at /opk (squashfs, read-only) and, as opkrun.c does,
 # runs the desktop entry's Exec from /opk, split on spaces, with %f replaced by the file's real path or, without a
 # file, dropped together with every argument after it; a program in the OPK runs as ./<name>. Runs `keymap rom`, then
-# the program with its PID recorded, waits, erases the PID, runs `keymap default` and unmounts the OPK. Everything it
-# does goes to /tmp/funkey-os.log.
+# the program with its PID recorded, waits, erases the PID, runs `keymap default` and unmounts the OPK. While the
+# program runs, /mnt/last_opk names the OPK, from which instant_play mounts it again at the next boot after a
+# power-off (FunKey-OS's `volume` also takes it as "an OPK is running"). Everything it does goes to
+# /tmp/funkey-os.log.
 #
 # With fkvm.tone=1 on the kernel command line (run.sh: FKVM_TONE), sound.py's test tone, which make-vm.sh put in
 # /usr/local/share/fkvm/music, is bound over the OPK's music folder: the game then plays it as its music.
@@ -27,6 +29,7 @@ if ! mount -t squashfs -o loop,ro "$opk" /opk; then
 	exit 1
 fi
 echo "$(up) opkrun: mounted $opk at /opk" >> "$log"
+realpath "$opk" > /mnt/last_opk
 tone=""
 if grep -q 'fkvm\.tone=1' /proc/cmdline && [ -d /opk/music ]; then
 	if mount --bind /usr/local/share/fkvm/music /opk/music; then
@@ -78,5 +81,6 @@ cd /
 keymap default
 [ -z "$tone" ] || umount /opk/music 2>/dev/null
 umount /opk 2>/dev/null
+rm -f /mnt/last_opk
 echo "$(up) opkrun: status $status" >> "$log"
 exit $status

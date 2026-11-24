@@ -1,0 +1,413 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 10:30:15 -0500
+Subject: [PATCH] Text is drawn from copies of the font made for its size
+
+The font pages hold each character in a cell of 32 by 32 texels and are
+sampled without mipmaps, so text drawn much smaller than that shows a
+few of each cell's texels: the dotted fill of the menu's font and the
+thin strokes of the game's break up, and at 240x240, where the text has
+to be 8 to 16 pixels high, much of it could not be read.
+
+A character drawn smaller than its cell is now drawn from a copy of the
+pages made at that size the first time it is needed, each pixel of a
+cell the average of the texels it covers (the colour weighted by their
+alpha), sampled at texel centres: drawText() draws at whole pixels, so
+each pixel of a character is one texel of the copy. A font keeps eight
+sizes at most. drawTextWH() takes a width and a height, for characters
+narrower or wider than the font's own square cells. Text at the cell's
+size or larger is drawn as before.
+
+The pages' texels are kept for the copies, and the pages are uploaded
+from them without the mipmaps loadTexture() made, which their filters
+never sampled.
+---
+ src/include/video/fonttex.h          |  15 ++
+ src/include/video/graphics_utility.h |   2 +
+ src/include/video/video.h            |   3 +
+ src/video/fonttex.c                  | 255 ++++++++++++++++++++++++++-
+ src/video/graphics_utility.c         |  11 +-
+ 5 files changed, 283 insertions(+), 3 deletions(-)
+
+diff --git a/src/include/video/fonttex.h b/src/include/video/fonttex.h
+index 55f7238..6add5e4 100644
+--- a/src/include/video/fonttex.h
++++ b/src/include/video/fonttex.h
+@@ -1,6 +1,17 @@
+ #ifndef FONTTEX_H
+ #define FONTTEX_H
+ 
++#include "video/nebu_png_texture.h"
++
++/* a copy of a font's pages made for one size of character (fonttex.c) */
++#define FTX_SIZES 8
++typedef struct {
++  int w, h; /* the character's size in pixels */
++  int texsize; /* the copy's textures are texsize x texsize */
++  unsigned int *texID;
++  unsigned int used; /* when it was last drawn with */
++} FontTexSize;
++
+ typedef struct {
+   int nTextures;
+   
+@@ -16,6 +27,10 @@ typedef struct {
+   char *bitmapname;
+   int bitmapTexwidth;
+   int bitmapWidth; /* character width */
++
++  png_texture **pages; /* the pages' texels, for the copies */
++  FontTexSize sizes[FTX_SIZES];
++  unsigned int uses;
+ } FontTex;
+ 
+ #endif
+diff --git a/src/include/video/graphics_utility.h b/src/include/video/graphics_utility.h
+index f03aac5..7f7d583 100644
+--- a/src/include/video/graphics_utility.h
++++ b/src/include/video/graphics_utility.h
+@@ -9,5 +9,7 @@ extern void doPerspective(float fov, float ratio, float znear, float zfar);
+ extern void doLookAt(float *cam, float *target, float *up);
+ extern int isBoxInView(const vec3 *vMin, const vec3 *vSize);
+ extern void drawText(FontTex* ftx, int x, int y, int size, const char *text);
++extern void drawTextWH(FontTex* ftx, int x, int y, int w, int h,
++                       const char *text);
+ 
+ #endif
+diff --git a/src/include/video/video.h b/src/include/video/video.h
+index a151f84..e341f06 100644
+--- a/src/include/video/video.h
++++ b/src/include/video/video.h
+@@ -208,6 +208,9 @@ extern void loadTexture(const char *filename, int format);
+ /* extern void ftxBindFontTexture(fontTex *ftx); */
+ 
+ extern void ftxRenderString(FontTex *ftx, const char *string, int len);
++/* the same with characters w x h pixels, from a copy made at that size */
++extern void ftxRenderSized(FontTex *ftx, const char *string, int len,
++                           int w, int h);
+ 
+ /* extern void ftxGetStringWidth(fontTex *ftx, */
+ /*                               const char *string, int len, int *width); */
+diff --git a/src/video/fonttex.c b/src/video/fonttex.c
+index f9413e4..9d6562f 100644
+--- a/src/video/fonttex.c
++++ b/src/video/fonttex.c
+@@ -4,6 +4,7 @@
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ 
+ // #include <GL/gl.h>
+ #define NO_SDL_GLEXT
+@@ -53,6 +54,9 @@ FontTex *ftxLoadFont(const char *filename) {
+   /* prepare space for texture IDs  */
+   ftx->texID = (GLuint*) malloc(ftx->nTextures * sizeof(unsigned int));
+   glGenTextures(ftx->nTextures, ftx->texID);
++  ftx->pages = (png_texture**) malloc(ftx->nTextures * sizeof(png_texture*));
++  memset(ftx->sizes, 0, sizeof(ftx->sizes));
++  ftx->uses = 0;
+ 
+   /* the individual textures */
+   for(i = 0; i < ftx->nTextures; i++) {
+@@ -63,7 +67,14 @@ FontTex *ftxLoadFont(const char *filename) {
+     texname = (char*)malloc(len);
+     memcpy(texname, buf, len); 
+     glBindTexture(GL_TEXTURE_2D, ftx->texID[i]);
+-    loadTexture(texname, GL_RGBA);
++    /* the page's texels are kept for the copies (ftxMakeSize), and only
++       the page itself is uploaded: its filters take no mipmaps */
++    ftx->pages[i] = loadTextureData(texname);
++    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
++		 ftx->pages[i]->width, ftx->pages[i]->height, 0,
++		 ftx->pages[i]->channels == 4 ? GL_RGBA : GL_RGB,
++		 GL_UNSIGNED_BYTE, ftx->pages[i]->data);
+     free(texname);
+ 
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+@@ -78,9 +89,23 @@ FontTex *ftxLoadFont(const char *filename) {
+   return ftx;
+ }
+ 
++static void ftxDeleteSize(FontTex *ftx, FontTexSize *size) {
++  if(size->texID == NULL)
++    return;
++  glDeleteTextures(ftx->nTextures, size->texID);
++  free(size->texID);
++  size->texID = NULL;
++}
++
+ void ftxUnloadFont(FontTex *ftx) {
++  int i;
+   glDeleteTextures(ftx->nTextures, ftx->texID);
++  for(i = 0; i < FTX_SIZES; i++)
++    ftxDeleteSize(ftx, ftx->sizes + i);
++  for(i = 0; i < ftx->nTextures; i++)
++    freeTextureData(ftx->pages[i]);
+ 
++  free(ftx->pages);
+   free(ftx->texID);
+   free(ftx->fontname);
+   free(ftx);
+@@ -200,3 +225,231 @@ w);
+   }
+   /* checkGLError("FontTex.c ftxRenderString\n"); */
+ }
++
++/*
++  Copies of the font made for the size it is drawn at.
++
++  The pages hold the characters in cells of 32 by 32 texels, sampled
++  without mipmaps. Drawn much smaller than that, a cell is sampled at a
++  few of its texels and the thin strokes and dotted fills of the game's
++  two fonts break up: at 240x240, where the menus and the HUD need
++  characters 8 to 16 pixels high, much of the text could not be read.
++
++  A character drawn w by h pixels, both less than the cell, is drawn
++  instead from a copy of the pages made at that size the first time it is
++  needed: each pixel of a cell is the average of the texels it covers, the
++  colour weighted by their alpha. Drawn at whole pixels, as drawText()
++  draws, each pixel of a character is one texel of the copy, sampled at
++  its centre. A font keeps FTX_SIZES copies at most, the one drawn with
++  least recently made over when another is needed.
++*/
++
++/* where each of n pixels across a cell of `cell` texels falls: the first
++   texel it covers, how many it covers, and how much of each, the parts of
++   a pixel adding up to cell / n texels (weight[i * stride + k]) */
++static void ftxCover(int cell, int n, int stride, int *first, int *count,
++                     float *weight) {
++  float s = (float) cell / n;
++  int i, k;
++
++  for(i = 0; i < n; i++) {
++    float x0 = i * s, x1 = (i + 1) * s;
++    int a = (int) x0, b = (int) x1;
++    if(b < x1)
++      b++;
++    if(b > cell)
++      b = cell;
++    first[i] = a;
++    count[i] = b - a;
++    for(k = 0; k < b - a; k++) {
++      float l = a + k > x0 ? a + k : x0;
++      float r = a + k + 1 < x1 ? a + k + 1 : x1;
++      weight[i * stride + k] = r - l;
++    }
++  }
++}
++
++/* the copy of the pages for characters w x h pixels: the cells in the
++   same order as on the pages, from the top left of a texture texsize
++   texels square. Each pixel is the average of the texels it covers, the
++   colour weighted by their alpha: worked out across first, a row of the
++   page at a time, then down. */
++static void ftxMakeSize(FontTex *ftx, FontTexSize *size, int w, int h) {
++  int cells = ftx->texwidth / ftx->width; /* across and down a page */
++  int cell = ftx->width;
++  int across = cells * w; /* a page's pixels across in the copy */
++  int xs = cell / w + 2, ys = cell / h + 2; /* texels a pixel can cover */
++  int *fx = (int*) malloc(w * sizeof(int)), *nx = (int*) malloc(w * sizeof(int));
++  int *fy = (int*) malloc(h * sizeof(int)), *ny = (int*) malloc(h * sizeof(int));
++  float *wx = (float*) malloc(w * xs * sizeof(float));
++  float *wy = (float*) malloc(h * ys * sizeof(float));
++  float area = (float) cell * cell / (w * h);
++  unsigned char *texels;
++  int texsize = 1;
++  int i;
++
++  while(texsize < cells * w || texsize < cells * h)
++    texsize *= 2;
++  size->w = w;
++  size->h = h;
++  size->texsize = texsize;
++  size->texID = (GLuint*) malloc(ftx->nTextures * sizeof(GLuint));
++  glGenTextures(ftx->nTextures, size->texID);
++  ftxCover(cell, w, xs, fx, nx, wx);
++  ftxCover(cell, h, ys, fy, ny, wy);
++
++  texels = (unsigned char*) malloc(texsize * texsize * 4);
++  for(i = 0; i < ftx->nTextures; i++) {
++    const png_texture *page = ftx->pages[i];
++    const int ch = page->channels;
++    /* the page's rows averaged across: colour times alpha, and alpha */
++    float *rows = (float*) malloc(page->height * across * 4 * sizeof(float));
++    int x, y, k, cx, cy, px, py;
++
++    for(y = 0; y < page->height; y++) {
++      for(cx = 0; cx < cells; cx++) {
++        for(px = 0; px < w; px++) {
++          const unsigned char *t = page->data +
++            (y * page->width + cx * cell + fx[px]) * ch;
++          float *out = rows + (y * across + cx * w + px) * 4;
++          float r = 0, g = 0, b = 0, a = 0;
++          for(k = 0; k < nx[px]; k++, t += ch) {
++            float c = wx[px * xs + k] * (ch == 4 ? t[3] : 255);
++            r += t[0] * c;
++            g += t[1] * c;
++            b += t[2] * c;
++            a += c;
++          }
++          out[0] = r;
++          out[1] = g;
++          out[2] = b;
++          out[3] = a;
++        }
++      }
++    }
++
++    memset(texels, 0, texsize * texsize * 4);
++    for(cy = 0; cy < cells; cy++) {
++      /* rows count up from the bottom, on the page as in the texture */
++      int page_y = page->height - (cy + 1) * cell;
++      int tex_y = texsize - (cy + 1) * h;
++      for(py = 0; py < h; py++) {
++        for(x = 0; x < across; x++) {
++          float s[4] = { 0, 0, 0, 0 };
++          unsigned char *out = texels + ((tex_y + py) * texsize + x) * 4;
++          for(k = 0; k < ny[py]; k++) {
++            const float *in = rows + ((page_y + fy[py] + k) * across + x) * 4;
++            float c = wy[py * ys + k];
++            s[0] += in[0] * c;
++            s[1] += in[1] * c;
++            s[2] += in[2] * c;
++            s[3] += in[3] * c;
++          }
++          for(k = 0; k < 3; k++)
++            out[k] = s[3] > 0 ? (unsigned char) (s[k] / s[3] + 0.5f) : 0;
++          s[3] = s[3] / area + 0.5f;
++          out[3] = s[3] < 255 ? (unsigned char) s[3] : 255;
++        }
++      }
++    }
++    free(rows);
++
++    glBindTexture(GL_TEXTURE_2D, size->texID[i]);
++    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texsize, texsize, 0,
++                 GL_RGBA, GL_UNSIGNED_BYTE, texels);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
++  }
++  free(texels);
++  free(fx);
++  free(nx);
++  free(fy);
++  free(ny);
++  free(wx);
++  free(wy);
++}
++
++static FontTexSize* ftxGetSize(FontTex *ftx, int w, int h) {
++  FontTexSize *slot = NULL;
++  int i;
++
++  for(i = 0; i < FTX_SIZES; i++) {
++    FontTexSize *size = ftx->sizes + i;
++    if(size->texID != NULL && size->w == w && size->h == h) {
++      size->used = ++ftx->uses;
++      return size;
++    }
++  }
++  /* a free slot, or else the one drawn with least recently */
++  for(i = 0; i < FTX_SIZES; i++) {
++    FontTexSize *size = ftx->sizes + i;
++    if(size->texID == NULL) {
++      slot = size;
++      break;
++    }
++    if(slot == NULL || size->used < slot->used)
++      slot = size;
++  }
++  ftxDeleteSize(ftx, slot);
++  ftxMakeSize(ftx, slot, w, h);
++  slot->used = ++ftx->uses;
++  return slot;
++}
++
++/* the string with characters w x h: in the modelview's units, character
++   i from (i, 0) to (i + 1, 1), as ftxRenderString() draws it, so the
++   modelview scaled by (w, h) gives whole pixels */
++void ftxRenderSized(FontTex *ftx, const char *string, int len, int w, int h) {
++  FontTexSize *size;
++  int cells = ftx->texwidth / ftx->width;
++  int bound = -1;
++  float cw, ch;
++  int i;
++
++  if(w >= ftx->width || h >= ftx->width || w < 1 || h < 1) {
++    ftxRenderString(ftx, string, len);
++    return;
++  }
++  size = ftxGetSize(ftx, w, h);
++  cw = (float) w / size->texsize;
++  ch = (float) h / size->texsize;
++
++  for(i = 0; i < len; i++) {
++    int index, tex;
++    float cx, cy;
++
++    if(string[i] == 3) { /* color code, as in ftxRenderString() */
++      i++;
++      if(i >= len) return;
++      if(string[i] < color_base || string[i] >= color_base + colors) continue;
++      glColor3ubv(color_codes[ string[i] - color_base ]);
++      continue;
++    }
++    index = string[i] - ftx->lower + 1; /* as in ftxRenderString() */
++    if(index < 0 || index >= ftx->nTextures * cells * cells)
++      continue;
++    tex = index / (cells * cells);
++    if(tex != bound) {
++      glBindTexture(GL_TEXTURE_2D, size->texID[tex]);
++      glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
++      bound = tex;
++    }
++    index = index % (cells * cells);
++    cx = (index % cells) * cw;
++    cy = (index / cells) * ch;
++
++    glBegin(GL_QUADS);
++    glTexCoord2f(cx, 1 - cy - ch);
++    glVertex2f(i, 0);
++    glTexCoord2f(cx + cw, 1 - cy - ch);
++    glVertex2f(i + 1, 0);
++    glTexCoord2f(cx + cw, 1 - cy);
++    glVertex2f(i + 1, 1);
++    glTexCoord2f(cx, 1 - cy);
++    glVertex2f(i, 1);
++    glEnd();
++  }
++}
+diff --git a/src/video/graphics_utility.c b/src/video/graphics_utility.c
+index 325a83b..3d8aea2 100644
+--- a/src/video/graphics_utility.c
++++ b/src/video/graphics_utility.c
+@@ -89,6 +89,13 @@ int isBoxInView(const vec3 *vMin, const vec3 *vSize) {
+ }
+ 
+ void drawText(FontTex* ftx, int x, int y, int size, const char *text) {
++  drawTextWH(ftx, x, y, size, size, text);
++}
++
++/* the text with characters w pixels wide and h high, from (x, y) at the
++   bottom left of the first; smaller than the font's cells, drawn from a
++   copy of the font made for that size (ftxRenderSized) */
++void drawTextWH(FontTex* ftx, int x, int y, int w, int h, const char *text) {
+   glEnable(GL_BLEND);
+   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+   glEnable(GL_TEXTURE_2D);
+@@ -96,8 +103,8 @@ void drawText(FontTex* ftx, int x, int y, int size, const char *text) {
+   glPushMatrix();
+ 
+   glTranslatef(x, y, 0);
+-  glScalef(size, size, size);
+-  ftxRenderString(ftx, text, strlen(text));
++  glScalef(w, h, 1);
++  ftxRenderSized(ftx, text, strlen(text), w, h);
+   
+   glPopMatrix();
+   glDisable(GL_TEXTURE_2D);

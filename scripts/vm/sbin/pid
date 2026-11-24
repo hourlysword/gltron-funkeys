@@ -1,7 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Stand-in for FunKey-OS's pid in the test VM: the PID that a power-off signals (SIGUSR1), logged into
-# /tmp/funkey-os.log with the command line it belongs to.
+# Stand-in for FunKey-OS's pid in the test VM, doing what the console's does: `record` keeps the PID that a power-off
+# signals (SIGUSR1) in /var/run/funkey.pid and the folder of that process's executable in /var/run/pid_path, which
+# instant_play makes its relaunch's path from; `erase` removes the PID; `print` prints it. A record and an erase are
+# logged into /tmp/funkey-os.log, with the command line and the folder of the recorded process.
 #
 # usage: pid record <pid> | erase | print
 #
@@ -10,7 +12,9 @@ up() { cut -d' ' -f1 /proc/uptime; }
 case "$1" in
 	record)
 		echo "$2" > /var/run/funkey.pid
-		echo "$(up) pid record $2: $(tr '\0' ' ' < "/proc/$2/cmdline")" >> /tmp/funkey-os.log ;;
+		folder="$(dirname "$(readlink "/proc/$2/exe")")"
+		printf '%s' "$folder" > /var/run/pid_path
+		echo "$(up) pid record $2: $(tr '\0' ' ' < "/proc/$2/cmdline")(folder $folder)" >> /tmp/funkey-os.log ;;
 	erase)
 		rm -f /var/run/funkey.pid
 		echo "$(up) pid erase" >> /tmp/funkey-os.log ;;

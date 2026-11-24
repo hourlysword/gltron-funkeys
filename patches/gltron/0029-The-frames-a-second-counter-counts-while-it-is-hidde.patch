@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 15:58:43 -0500
+Subject: [PATCH] The frames-a-second counter counts while it is hidden
+
+The counter only counted while it was drawn, so one switched on in a
+paused round had nothing to show until the round went on, or showed a
+number made from the time step the last running frame had left behind.
+It now counts every frame of a running round, shown or not, and nothing
+in a paused one: switched on, it shows at once what the round was
+running at.
+---
+ src/video/gamegraphics.c |  4 ++--
+ src/video/graphics_hud.c | 11 ++++++++---
+ 2 files changed, 10 insertions(+), 5 deletions(-)
+
+diff --git a/src/video/gamegraphics.c b/src/video/gamegraphics.c
+index 09019f2..f197543 100644
+--- a/src/video/gamegraphics.c
++++ b/src/video/gamegraphics.c
+@@ -86,8 +86,8 @@ void drawGame(void) {
+     glEnable(GL_DEPTH_TEST);
+   }
+ 
+-  if (gSettingsCache.show_fps)
+-    drawFPS(gScreen);
++  /* (counts every frame; draws when the setting is on) */
++  drawFPS(gScreen);
+ 
+ 	if(gSettingsCache.show_console)
+ 		drawConsole(gScreen);
+diff --git a/src/video/graphics_hud.c b/src/video/graphics_hud.c
+index b2f9d45..ec75914 100644
+--- a/src/video/graphics_hud.c
++++ b/src/video/graphics_hud.c
+@@ -185,11 +185,13 @@ void drawFPS(Visual *d) {
+   char tmp[20];
+   int diff;
+ 
+-  rasonly(d);
+-  /* the frames of the game running; a pause keeps what was counted */
++  /* The frames of the game running, counted whether the counter is shown
++     or not, so that it has its number the moment it is switched on; a pause
++     keeps what was counted (and its first picture is not a frame that ran:
++     dt still holds the last one's). */
+   diff = game2->time.dt;
+ 
+-  if(diff <= 0) {
++  if(diff <= 0 || game->pauseflag == PAUSE_GAME_SUSPENDED) {
+   } else if(pos < 0) {
+     fps_avg = 1000 / diff;
+     fps_min = 1000 / diff;
+@@ -214,6 +216,9 @@ void drawFPS(Visual *d) {
+ 
+   /* the average, at the top left of the screen: under the first view's
+      score, on a darker patch; nothing before there is one */
++  if(!gSettingsCache.show_fps)
++    return;
++  rasonly(d);
+   sprintf(tmp, "%d fps", fps_avg);
+   if(fps_avg > 0) {
+     int y = d->vp_h - hudLine() -

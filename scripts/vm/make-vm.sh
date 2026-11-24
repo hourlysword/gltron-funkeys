@@ -5,13 +5,17 @@
 # and ALSA from the FunKey SDK, FunKey-OS's ALSA configuration (etc/asound.conf: both channels go to the right one,
 # the speaker's) on a loopback card that stands for the console's codec, whose sound sndfwd.c copies to a sound card
 # (virtio-sound, which run.sh records), a stand-in for the button daemon (fakekeys.c) and for FunKey-OS's opkrun,
-# pid, notif, powerdown, instant_play, keymap and audio_amp (sbin/: they log what they are asked to do instead of
-# doing it). run.sh starts it; test.sh builds it, runs it and checks what the console would show.
+# pid, notif, powerdown, instant_play, keymap, audio_amp, volume, brightness and termfix_all (sbin/: they log what
+# they are asked to do, and do of it what the VM can). run.sh starts it; test.sh builds it, runs it and checks what
+# the console would show.
 #
 # usage: scripts/vm/make-vm.sh <opk> <name> [file...]
 #   files: .gltronrc: the game's settings to start with, put in /mnt/FunKey/gltron (by default there are none, as
 #          after a fresh install); test scripts (.sh) in /usr/local/bin, to run as the launcher (run.sh:
 #          FKVM_LAUNCHER)
+#   FKVM_MENU_FONTS: a folder holding FunKey-OS's menu font, OpenSans-Bold.ttf, which the console has in its firmware
+#          (/usr/games/menu_resources) and nothing here ships: the VM gets it there too, and the game's FunKey menu
+#          draws its text as on the console. Without it, the menu uses the font built into the program.
 #
 # Produces in $GFK_WORK/vm: vmlinuz, initramfs.cpio.gz (busybox, the kernel modules needed) and disk-<name>.img
 # (ext4: the OPK in /mnt/Emulators, the files, FunKey-OS's libraries from the SDK and its /etc/asound.conf, busybox,
@@ -162,6 +166,11 @@ for file in "$here"/sbin/*; do
 	tr -d '\r' < "$file" > "$root/usr/local/sbin/$(basename "$file")"
 done
 chmod 755 "$root"/usr/local/sbin/*
+if [ -n "${FKVM_MENU_FONTS:-}" ]; then
+	[ -f "$FKVM_MENU_FONTS/OpenSans-Bold.ttf" ] || { echo "make-vm: no OpenSans-Bold.ttf in $FKVM_MENU_FONTS" >&2; exit 1; }
+	mkdir -p "$root/usr/games/menu_resources"
+	cp "$FKVM_MENU_FONTS/OpenSans-Bold.ttf" "$root/usr/games/menu_resources/"
+fi
 "${cross}gcc" -O2 -Wall -Wextra -o "$root/usr/local/bin/fakekeys" "$here/fakekeys.c"
 "${cross}strip" "$root/usr/local/bin/fakekeys"
 # The music run.sh's FKVM_TONE plays in place of the OPK's (opkrun binds this folder over /opk/music).

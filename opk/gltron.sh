@@ -8,13 +8,24 @@
 # it are kept as launch.log.1 and launch.log.2.
 #
 # The game runs with its PID recorded, as FunKey-OS's own launchers do, so that powering off signals it: it then
-# writes its settings and powers off within FunKey-OS's time budget.
+# writes its settings and powers off within FunKey-OS's time budget, through Instant Play, which runs this launcher
+# again at the next boot (src/funkey/fkos.h).
+#
+# Started from the menu, by opkrun, the launcher has the menu's environment. Relaunched at boot by Instant Play
+# (`instant_play load` sources '/opk/gltron.sh' &), it has FunKey-OS's boot environment instead: HOME may be unset
+# or /, the working folder is not the OPK. So the game's folder is FunKey/gltron on the card whatever HOME says,
+# unless HOME already has a gltron folder of its own (the device scripts' test home), and the game starts from the
+# OPK's folder.
 #
 # Adapted from my other FunKey S projects.
 
 opk="$(cd "$(dirname "$0")" && pwd)"
-export HOME="${HOME:-/mnt/FunKey}"
-export PATH="$PATH:/usr/local/sbin"
+given_home="${HOME-(unset)}"
+if [ -z "${HOME:-}" ] || [ ! -d "$HOME/gltron" ]; then
+    HOME=/mnt/FunKey
+fi
+export HOME
+export PATH="${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}:/usr/local/sbin"
 data="$HOME/gltron"
 logs="$data/logs"
 log="$logs/launch.log"
@@ -33,6 +44,7 @@ tell() {
 {
     echo "GLtron launcher, uptime $(cut -d' ' -f1 /proc/uptime) s"
     echo "OPK: $opk, started by: $(tr '\0' ' ' < "/proc/$PPID/cmdline" 2> /dev/null)"
+    echo "HOME: $HOME (given: $given_home), working folder: $(pwd)"
     cat "$opk/version.txt" 2> /dev/null
     uname -a
     echo "--- memory"
@@ -57,12 +69,32 @@ if [ ! -x "$opk/gltron" ] || [ ! -d "$opk/data" ]; then
     exit 1
 fi
 
-note "game started"
+# A power-off signals the PID FunKey-OS recorded last. Whoever started the launcher records the launcher's own PID
+# right after starting it (opkrun; Instant Play's relaunch, `pid record $!`): the game's must be recorded after that,
+# so the launcher waits for its own first (2 s at most).
+waited=0
+if command -v pid > /dev/null; then
+    while [ "$(pid print 2> /dev/null)" != "$$" ] && [ "$waited" -lt 40 ]; do
+        sleep 0.05
+        waited=$((waited + 1))
+    done
+fi
+note "game started (the launcher's PID $$ $([ "$(pid print 2> /dev/null)" = "$$" ] && echo "recorded" || echo "NOT recorded") after $((waited * 50)) ms of waiting)"
 sync
 # The game looks for its data next to the program.
 cd "$opk" || exit 1
 "$opk/gltron" >> "$log" 2>&1 &
 game=$!
+# `pid record` also keeps the folder of the program it records, which Instant Play relaunches from: the game's PID is
+# recorded once the process runs the game, no longer the shell that starts it (1 s at most).
+n=0
+while [ "$n" -lt 50 ] && kill -0 "$game" 2> /dev/null; do
+    case "$(readlink "/proc/$game/exe" 2> /dev/null)" in
+        */gltron) break ;;
+    esac
+    sleep 0.02
+    n=$((n + 1))
+done
 command -v pid > /dev/null && pid record "$game"
 wait "$game"
 status=$?

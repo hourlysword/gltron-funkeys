@@ -1,0 +1,303 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 14:12:44 -0500
+Subject: [PATCH] Quit quits at once on the console, and the credits have an
+ item
+
+Quit wrote the settings and showed the credits, which waited for a key
+to end the program: at a play test the console sat on them for 14
+minutes. With the console layer's behaviour on, Quit now ends the
+program at once through funkey_quit(), which writes the settings
+first. A PC build shows the credits as before.
+
+The credits are an item of the main menu too, and a key there goes back
+to the menu. They are laid out again to be read on a small screen: a
+short line each, in the game's font with its characters narrowed to the
+usual proportions, 16-pixel lines at 240x240, scrolling up the screen
+and round again, in upstream's red, white and yellow. The screenshot
+key takes a screenshot there.
+---
+ scripts/main.lua               |   2 +
+ scripts/menu.lua               |   6 +-
+ src/game/credits.c             | 135 ++++++++++++++++++++++++---------
+ src/game/scripting_interface.c |  17 +++++
+ src/include/game/game.h        |   6 +-
+ 5 files changed, 128 insertions(+), 38 deletions(-)
+
+diff --git a/scripts/main.lua b/scripts/main.lua
+index 38c2558..b6c76a8 100644
+--- a/scripts/main.lua
++++ b/scripts/main.lua
+@@ -14,6 +14,7 @@ RETURN_QUIT = 10
+ RETURN_GUI_ESCAPE = 11
+ RETURN_PROMPT_ESCAPE = 12
+ RETURN_PAUSE_ESCAPE = 13
++RETURN_CREDITS_END = 14
+ 
+ -- timedemo-only mode, for tests and measurements: GLTRON_TIMEDEMO=1 in the
+ -- environment
+@@ -37,6 +38,7 @@ next_callback[ RETURN_GAME_ESCAPE ] = "gui"
+ next_callback[ RETURN_GUI_ESCAPE ] = "pause"
+ next_callback[ RETURN_PROMPT_ESCAPE ] = "gui"
+ next_callback[ RETURN_PAUSE_ESCAPE ] = "gui"
++next_callback[ RETURN_CREDITS_END ] = "gui"
+ 
+ next_callback[ RETURN_GUI_PROMPT ] = "configure"
+ next_callback[ RETURN_TIMEDEMO ] = nil
+diff --git a/scripts/menu.lua b/scripts/menu.lua
+index 7c11d93..edaeb3f 100644
+--- a/scripts/menu.lua
++++ b/scripts/menu.lua
+@@ -40,6 +40,10 @@ Menu = {
+ 
+    -- Item definitions
+    -- RootMenu
++   Credits = {
++      type = MenuC.type.action, caption = "Credits",
++      action = function() c_credits(); end
++   },
+    Quit = { 
+       type = MenuC.type.action, caption = "Quit",
+       action = function() c_quitGame(); end
+@@ -429,7 +433,7 @@ Menu.Previous = function ()
+ 								end
+ 
+ -- Menu entries
+-Menu.RootMenu.items = { "GameMenu", "VideoMenu", "AudioMenu", "Quit" }
++Menu.RootMenu.items = { "GameMenu", "VideoMenu", "AudioMenu", "Credits", "Quit" }
+ 
+ Menu.GameMenu.items = { 
+    "StartGame", "ResetScores", "GameRulesMenu", 
+diff --git a/src/game/credits.c b/src/game/credits.c
+index e94832b..8d2fc39 100644
+--- a/src/game/credits.c
++++ b/src/game/credits.c
+@@ -2,36 +2,81 @@
+ 
+ static int coffset;
+ 
+-char *credits[] = {
+-  "",
+-  "   GLtron is written by " "\x03" "4" "Andreas Umbach",
+-  "",
+-  " Contributors:",
+-  " Programming: Darrell Walisser  Nicolas Deniaud",
+-  "              Todd Kirby  Andy Howe  Jon Atkins",
+-  " Art:         Nicolas Zimmermann",
+-  "              Charles Babbage       Tracy Brown"
+-  "              Tyler Esselstrom       Allen Bond",
+-  " Music:       Peter Hajba",
+-  " Sound:       Damon Law",
+-  "",
+-  "Additional Thanks to:",
+-  "Xavier Bouchoux     Mike Field      Steve Baker",
+-  "Jean-Bruno Richard             Andrey Zahkhatov",
+-  "Bjonar Henden   Shaul Kedem    Jonas Gustavsson",
+-  "Mattias Engdegard     Ray Kelm     Thomas Flynn",
+-  "Martin Fierz    Joseph Valenzuela   Ryan Gordon",
+-  "Sam Lantinga                   Patrick McCarthy",
+-  "",
+-  "Thanks to my sponsors:",
+-  "  3dfx:              Voodoo5 5500 graphics card",
+-  "  Right Hemisphere:  3D exploration software",
+-  NULL
++int creditsFromMenu = 0;
++
++/*
++  The credits, a short line each so that they fit a narrow screen: the
++  headings red, the names white, the author yellow. They scroll up the
++  screen, and round again.
++*/
++enum { WHITE, RED, YELLOW };
++static float colors[][3] = { { 1.0, 1.0, 1.0 }, { 1.0, 0.0, 0.0 }, { 1.0, 1.0, 0.0 } };
++
++static const struct {
++  int color;
++  const char *text;
++} credits[] = {
++  { RED, "GLtron is written by" },
++  { YELLOW, "Andreas Umbach" },
++  { WHITE, "" },
++  { RED, "Programming" },
++  { WHITE, "Darrell Walisser" },
++  { WHITE, "Nicolas Deniaud" },
++  { WHITE, "Todd Kirby" },
++  { WHITE, "Andy Howe" },
++  { WHITE, "Jon Atkins" },
++  { WHITE, "" },
++  { RED, "Art" },
++  { WHITE, "Nicolas Zimmermann" },
++  { WHITE, "Charles Babbage" },
++  { WHITE, "Tracy Brown" },
++  { WHITE, "Tyler Esselstrom" },
++  { WHITE, "Allen Bond" },
++  { WHITE, "" },
++  { RED, "Music" },
++  { WHITE, "Peter Hajba" },
++  { WHITE, "" },
++  { RED, "Sound" },
++  { WHITE, "Damon Law" },
++  { WHITE, "" },
++  { RED, "Additional Thanks to" },
++  { WHITE, "Xavier Bouchoux" },
++  { WHITE, "Mike Field" },
++  { WHITE, "Steve Baker" },
++  { WHITE, "Jean-Bruno Richard" },
++  { WHITE, "Andrey Zahkhatov" },
++  { WHITE, "Bjonar Henden" },
++  { WHITE, "Shaul Kedem" },
++  { WHITE, "Jonas Gustavsson" },
++  { WHITE, "Mattias Engdegard" },
++  { WHITE, "Ray Kelm" },
++  { WHITE, "Thomas Flynn" },
++  { WHITE, "Martin Fierz" },
++  { WHITE, "Joseph Valenzuela" },
++  { WHITE, "Ryan Gordon" },
++  { WHITE, "Sam Lantinga" },
++  { WHITE, "Patrick McCarthy" },
++  { WHITE, "" },
++  { RED, "Thanks to my sponsors" },
++  { WHITE, "3dfx" },
++  { WHITE, "Voodoo5 5500" },
++  { WHITE, "graphics card" },
++  { WHITE, "" },
++  { WHITE, "Right Hemisphere" },
++  { WHITE, "3D exploration" },
++  { WHITE, "software" }
+ };
++#define CREDITS_LINES ((int) (sizeof(credits) / sizeof(credits[0])))
++#define CREDITS_WIDEST 21 /* characters */
+ 
+ void mouseCredits (int buttons, int state, int x, int y)
+ {
+ 	if ( state == SYSTEM_MOUSEPRESSED ) {
++		if(creditsFromMenu) {
++			creditsFromMenu = 0;
++			SystemExitLoop(RETURN_CREDITS_END);
++			return;
++		}
+ 		SystemExit();
+ 		exit(0);
+ 	}
+@@ -41,6 +86,15 @@ void keyCredits(int state, int k, int x, int y)
+ {
+ 	if(state == SYSTEM_KEYSTATE_UP)
+ 		return;
++	if(k == SYSTEM_KEY_F12) {
++		doPngScreenShot(gScreen);
++		return;
++	}
++	if(creditsFromMenu) {
++		creditsFromMenu = 0;
++		SystemExitLoop(RETURN_CREDITS_END);
++		return;
++	}
+   SystemExit();
+ 	exit(0);
+ }
+@@ -52,24 +106,33 @@ void idleCredits(void) {
+ 
+ void drawCredits(void) {
+   int time;
+-  int x, y;
+-  int h;
++  int x, y, top;
++  int w, h, line, period;
+   int i;
+-  float colors[][3] = { { 1.0, 0.0, 0.0 }, { 1.0, 1.0, 1.0 } };
+   time = SystemGetElapsedTime() - coffset;
+ 
+   glClearColor(.0, .0, .0, .0);
+   glClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+ 
+   rasonly(gScreen);
+-  h = gScreen->vp_h / (24 * 3 / 2);
+-  for(i = 0; i < time / 250; i++) {
+-    glColor3fv(colors[i % 2]);
+-    if(credits[i] == NULL) 
+-      break;
+-    x = 10;
+-    y = gScreen->vp_h - 3 * h * (i + 1) / 2;
+-    drawText(gameFtx, x, y, h, credits[i]);
++  /* the game's font, its characters narrowed to the shape of most fonts'
++     (they are twice as wide as high), 16 pixels to a line at 240x240 */
++  h = gScreen->vp_h / 15;
++  w = h * 10 / 16;
++  if(w * (CREDITS_WIDEST + 2) > gScreen->vp_w)
++    w = gScreen->vp_w / (CREDITS_WIDEST + 2);
++  line = h;
++  /* from under the bottom of the screen to over its top, two lines a
++     second */
++  period = (gScreen->vp_h + CREDITS_LINES * line) * 500 / line;
++  top = (time % period) * line / 500;
++  for(i = 0; i < CREDITS_LINES; i++) {
++    y = top - (i + 1) * line;
++    if(y < -line || y > gScreen->vp_h)
++      continue;
++    x = (gScreen->vp_w - (int) strlen(credits[i].text) * w) / 2;
++    glColor3fv(colors[credits[i].color]);
++    drawTextWH(gameFtx, x, y, w, h, credits[i].text);
+   }
+ }
+ void displayCredits(void) {
+diff --git a/src/game/scripting_interface.c b/src/game/scripting_interface.c
+index 4da0509..dd71d97 100644
+--- a/src/game/scripting_interface.c
++++ b/src/game/scripting_interface.c
+@@ -6,13 +6,29 @@
+ 
+ #include "lua.h"
+ #include "lualib.h"
++#ifdef FUNKEY_LAYER
++#include "funkey.h"
++#endif
+ 
+ int c_quitGame(lua_State *L) {
++#ifdef FUNKEY_LAYER
++  /* on the console Quit quits: the settings written and the program ended
++     at once, not the credits waiting for a button */
++  if(funkey_console())
++    funkey_quit("Quit in the menu");
++#endif
+   saveSettings();
+ 	SystemExitLoop(RETURN_CREDITS);
+   return 0;
+ }
+ 
++/* the credits, from their item in the menu: a button goes back to it */
++int c_credits(lua_State *L) {
++  creditsFromMenu = 1;
++  SystemExitLoop(RETURN_CREDITS);
++  return 0;
++}
++
+ int c_resetGame(lua_State *L) {
+   initData();
+   return 0;
+@@ -118,6 +134,7 @@ int c_SystemMainLoop(lua_State *L) {
+ 
+ void init_c_interface(void) {
+   scripting_Register("c_quitGame", c_quitGame);
++  scripting_Register("c_credits", c_credits);
+   scripting_Register("c_resetGame", c_resetGame);
+   scripting_Register("c_resetScores", c_resetScores);
+   scripting_Register("c_resetCamera", c_resetCamera);
+diff --git a/src/include/game/game.h b/src/include/game/game.h
+index 0dbd539..8fc1625 100644
+--- a/src/include/game/game.h
++++ b/src/include/game/game.h
+@@ -33,9 +33,13 @@ enum {
+ 	RETURN_QUIT,
+ 	RETURN_GUI_ESCAPE,
+ 	RETURN_PROMPT_ESCAPE,
+-	RETURN_PAUSE_ESCAPE
++	RETURN_PAUSE_ESCAPE,
++	RETURN_CREDITS_END /* the credits shown from the menu: back to it */
+ };
+ 
++/* the credits were asked for in the menu, not by quitting (credits.c) */
++extern int creditsFromMenu;
++
+ /* physics recomputed every 10ms */
+ #define PHYSICS_RATE 20
+ 

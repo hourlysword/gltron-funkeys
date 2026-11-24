@@ -1,0 +1,91 @@
+# A walk through the game's menus and a few seconds of play with the FunKey's buttons (u d l r, a b x y, m n = L R,
+# s = Start, k = Fn), a screenshot (f12) of each screen, for scripts/measure/play-script.sh with GLTRON_FUNKEY=1 (or
+# the funkey build): the console's menus, as the player gets them. Times in ms from the first frame. Entering a menu,
+# or coming back to one, puts the cursor on its first item; Up from the first goes to the last. Nothing is changed:
+# the key prompts are left with Fn.
+
+# 1: the main menu
+1500 key f12
+# 2: Game
+1700 key a
+2000 key f12
+# 3: Game > Game Rules (third item)
+2200 key d
+2400 key d
+2600 key a
+2900 key f12
+3100 key b
+# 4: Game > Play Settings (fourth item)
+3300 key d
+3500 key d
+3700 key d
+3900 key a
+4200 key f12
+4400 key b
+# 5: Game > Players (fifth item)
+4600 key d
+4800 key d
+5000 key d
+5200 key d
+5400 key a
+5700 key f12
+5900 key b
+# 6, 7: Game > Buttons (the last item) > One player
+6100 key u
+6300 key a
+6600 key f12
+6800 key a
+7100 key f12
+# 8, 9: Turn left's prompt, and Start refused there; Fn leaves it
+7300 key a
+7600 key f12
+7800 key s
+8100 key f12
+8300 key k
+# 10: Buttons > Two players
+8500 key b
+8700 key d
+8900 key a
+9200 key f12
+# back to the main menu, then 11: Video (second item)
+9400 key b
+9600 key b
+9800 key b
+10000 key d
+10200 key a
+10500 key f12
+10700 key b
+# 12: Audio (third item)
+10900 key d
+11100 key d
+11300 key a
+11600 key f12
+11800 key b
+# 13, 14: the credits (fourth item), and back to the menu with a button
+12000 key d
+12200 key d
+12400 key d
+12600 key a
+14600 key f12
+17600 key f12
+18000 key b
+# 15: Game > Start Game (the cursor is still on Credits): the round waits for Start
+18300 key u
+18500 key u
+18700 key u
+18900 key a
+19100 key a
+19600 key f12
+# 16-18: the round runs; a turn
+19800 key s
+21500 key f12
+22000 key r
+23000 key f12
+24500 key f12
+# 19: paused
+24700 key s
+25000 key f12
+# 20: the game's menu from a running game
+25200 key k
+25500 key f12
+25800 quit

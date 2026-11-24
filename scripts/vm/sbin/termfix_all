@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Stand-in for FunKey-OS's termfix_all in the test VM, which puts the consoles' terminals back to text after a program
+# that took them over (instant_play runs it after a relaunch): logged into /tmp/funkey-os.log only.
+#
+# usage: termfix_all
+#
+# Adapted from my other FunKey S projects.
+echo "$(cut -d' ' -f1 /proc/uptime) termfix_all $*" >> /tmp/funkey-os.log

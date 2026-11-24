@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 14:12:43 -0500
+Subject: [PATCH] Left and Right step a list's value in the menus
+
+Left and Right only changed sliders, the volumes; a list's value could
+only be stepped forward, with the key that confirms. Right now steps a
+list to its next value and Left to the one before, round from the last
+to the first and back, and confirming still steps forward. On the
+FunKey S these are the D-pad's Left and Right, and A or Start.
+---
+ scripts/menu.lua           | 12 ++++++------
+ scripts/menu_functions.lua | 19 +++++++++++++------
+ 2 files changed, 19 insertions(+), 12 deletions(-)
+
+diff --git a/scripts/menu.lua b/scripts/menu.lua
+index 505185c..7c11d93 100644
+--- a/scripts/menu.lua
++++ b/scripts/menu.lua
+@@ -387,15 +387,16 @@ Menu.Action = function ()
+ 								 MenuAction[ type ]( menu )
+ 							end
+ 
++-- Left and Right change the value of a slider, and step a list's value:
++-- Left to the one before, Right to the one after (as its action does)
+ Menu.Left = function ()
+ 							 local menu = Menu[Menu.current].items[Menu.active]
+ 							 local type = Menu[ menu  ].type
+ 							 if type == MenuC.type.slider then
+ 									script_print("calling left of '" .. menu .. "'")
+ 									Menu[ menu ].left()
+-							 else
+-									-- script_print("calling action of '" .. menu .. "', type " .. type )
+-									-- MenuAction[ type ]( menu )      
++							 elseif type == MenuC.type.list then
++									MenuListStep( menu, -1 )
+ 							 end
+ 						end
+ 
+@@ -405,9 +406,8 @@ Menu.Right = function ()
+ 								if type == MenuC.type.slider then
+ 									 script_print("calling right of '" .. menu .. "'")
+ 									 Menu[ menu ].right()
+-								else
+-									 -- script_print("calling action of '" .. menu .. "', type " .. type )
+-									 -- MenuAction[ type ]( menu )
++								elseif type == MenuC.type.list then
++									 MenuListStep( menu, 1 )
+ 								end
+ 						 end
+ 
+diff --git a/scripts/menu_functions.lua b/scripts/menu_functions.lua
+index 487827c..acdff40 100644
+--- a/scripts/menu_functions.lua
++++ b/scripts/menu_functions.lua
+@@ -24,7 +24,9 @@ GetMenuValue[ MenuC.type.list ] = function ( menu )
+    return "unknown (" .. value .. ")"
+ end
+ 
+-MenuAction[ MenuC.type.list ] = function ( menu )
++-- The list's value moved by step: 1 the next, -1 the one before, round
++-- from the last to the first and back
++MenuListStep = function ( menu, step )
+    local value
+    if Menu[menu].read then 
+       value = Menu[menu].read()
+@@ -36,17 +38,22 @@ MenuAction[ MenuC.type.list ] = function ( menu )
+    local i
+    for i=1,nValues do
+       if Menu[menu].values[i] == value then
+-	 if i < nValues then
+-	    value = Menu[menu].values[i + 1]
+-	 else
+-	    value = Menu[menu].values[1]
++	 local j = i + step
++	 if j > nValues then
++	    j = 1
++	 elseif j < 1 then
++	    j = nValues
+ 	 end
+-	 return Menu[menu].store( value ) 
++	 return Menu[menu].store( Menu[menu].values[j] )
+       end
+    end
+    return Menu[menu].store( Menu[menu].values[1] )
+ end
+ 
++MenuAction[ MenuC.type.list ] = function ( menu )
++   return MenuListStep( menu, 1 )
++end
++
+ MenuAction[ MenuC.type.action ] = function ( menu )
+    Menu[menu].action()
+ end

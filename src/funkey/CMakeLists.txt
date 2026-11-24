@@ -16,14 +16,19 @@ add_library(funkey STATIC
     fkos.c
     keys.c
     layer.c
+    menu.c
     sound.c
+    text.c
     video_system.c
     "${CMAKE_CURRENT_BINARY_DIR}/defaults_lua.c")
 target_include_directories(funkey
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
-    PRIVATE "${GLTRON_SRC}/src/include" "${GLTRON_SRC}/nebu/include" "${GLTRON_SRC}/lua/include")
+    PRIVATE "${GLTRON_SRC}/src/include" "${GLTRON_SRC}/nebu/include" "${GLTRON_SRC}/lua/include"
+            "${PROJECT_SOURCE_DIR}/src/third_party")
 set_target_properties(funkey PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS ON)
 target_compile_options(funkey PRIVATE -Wall -Wextra)
 if(CMAKE_CROSSCOMPILING)
     target_compile_definitions(funkey PRIVATE FUNKEY_TARGET)
 endif()
+# (the menu's text: stb_truetype's maths)
+target_link_libraries(funkey PRIVATE m)

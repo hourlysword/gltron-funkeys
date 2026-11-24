@@ -5,6 +5,8 @@
 usage: scripts/vm/fb-dumps.py <run log> <output directory>
        scripts/vm/fb-dumps.py --raw <screen dump>...   (a FunKey's /dev/fb0: 240x240 RGB565, 480 bytes a line)
        scripts/vm/fb-dumps.py --compare <before.png> <after.png>
+       scripts/vm/fb-dumps.py --compare-outside <before.png> <after.png> <reference.png>...
+       scripts/vm/fb-dumps.py --menu <picture.png>
 
 The first two forms print one line per picture: its file, its size and depth, and whether it is blank (one colour)
 or how many colours it has.
@@ -17,6 +19,14 @@ or how many colours it has.
                         is a still picture. So pixels that went from that colour to white are where the highlight
                         was, and pixels that went from white to it are where it is now.
   text N                how many pixels of white text appeared or went away (another menu's items, say)
+
+--compare-outside prints how many pixels changed from one picture to the other outside the places where the
+reference pictures change among themselves (and 2 pixels around them): "changed N pixels outside M". Pictures of a
+paused round as references tell what the paused screen changes by itself (upstream's "Game is paused" changes
+colour), so that what changes besides (the frames-a-second counter appearing) can be told apart.
+
+--menu prints whether the FunKey menu is on the picture: "menu box N%", the share of the pixels of its box (180x140
+in the middle of the screen) that are the box's light grey.
 
 Standard library only: the PNG reader handles what this script writes (8-bit RGB, not interlaced).
 
@@ -161,9 +171,59 @@ def compare(before, after):
     return f"changed {100 * changed / (w1 * h1):.1f}%, highlight {highlight}, text {text}"
 
 
+def changed_pixels(a, b):
+    """The (x, y) of the pixels that changed from one picture to the other"""
+    (w, h, ra), (_, _, rb) = a, b
+    out = set()
+    for y in range(h):
+        if ra[y] == rb[y]:
+            continue
+        for x in range(w):
+            pa, pb = ra[y][3 * x : 3 * x + 3], rb[y][3 * x : 3 * x + 3]
+            if max(abs(pa[0] - pb[0]), abs(pa[1] - pb[1]), abs(pa[2] - pb[2])) > CHANGED:
+                out.add((x, y))
+    return out
+
+
+def compare_outside(before, after, references):
+    if any(p[:2] != before[:2] for p in [after] + references):
+        return "sizes differ"
+    mask = set()
+    for i, r in enumerate(references):
+        for s in references[i + 1 :]:
+            mask |= changed_pixels(r, s)
+    grown = {(x + dx, y + dy) for x, y in mask for dx in range(-2, 3) for dy in range(-2, 3)}
+    outside = changed_pixels(before, after) - grown
+    return f"changed {len(outside)} pixels outside {len(grown)}"
+
+
+# The FunKey menu's box (src/funkey/menu.c): 180x140 in the middle, light grey (236)
+BOX = (30, 50, 180, 140)
+
+
+def menu_box(picture):
+    w, h, rows = picture
+    x0, y0, bw, bh = BOX
+    if (w, h) != (240, 240):
+        return "menu box 0% (not a 240x240 picture)"
+    grey = 0
+    for y in range(y0, y0 + bh):
+        for x in range(x0, x0 + bw):
+            p = rows[y][3 * x : 3 * x + 3]
+            grey += min(p) >= 215 and max(p) - min(p) <= 16
+    return f"menu box {100 * grey / (bw * bh):.0f}%"
+
+
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == "--compare":
         print(f"{sys.argv[2]} -> {sys.argv[3]}: {compare(read_png(sys.argv[2]), read_png(sys.argv[3]))}")
+        return
+    if len(sys.argv) >= 5 and sys.argv[1] == "--compare-outside":
+        pictures = [read_png(p) for p in sys.argv[2:]]
+        print(f"{sys.argv[2]} -> {sys.argv[3]}: {compare_outside(pictures[0], pictures[1], pictures[2:])}")
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--menu":
+        print(f"{sys.argv[2]}: {menu_box(read_png(sys.argv[2]))}")
         return
     if len(sys.argv) >= 3 and sys.argv[1] == "--raw":
         # The console's screen as dd copies it from /dev/fb0: 240x240 RGB565, 480 bytes a line.

@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Stand-in for FunKey-OS's brightness in the test VM. As the console's: `get` prints the screen's brightness in percent
+# (50 at first, FunKey-OS's default), `set <0-100>` sets it, `up` and `down` (the brightness buttons) step by 10. The
+# brightness is kept in /tmp/fkvm-brightness instead of the bootloader's settings, and there is no backlight: every
+# call is logged into /tmp/funkey-os.log, with the command line of the program that asked.
+#
+# usage: brightness get | set <percent> | up | down
+#
+# Adapted from my other FunKey S projects.
+file=/tmp/fkvm-brightness
+up() { cut -d' ' -f1 /proc/uptime; }
+echo "$(up) brightness $* (from PID $PPID: $(tr '\0' ' ' < "/proc/$PPID/cmdline" 2>/dev/null))" >> /tmp/funkey-os.log
+get() { cat "$file" 2>/dev/null || echo 50; }
+case "$1" in
+	get) get ;;
+	set)
+		if [ -n "$2" ] && [ "$2" -eq "$2" ] 2>/dev/null && [ "$2" -ge 0 ] && [ "$2" -le 100 ]; then
+			echo "$2" > "$file"
+		else
+			echo "usage: brightness get | set <0-100>" >&2
+			exit 1
+		fi ;;
+	up) v=$(( $(get) + 10 )); [ "$v" -le 100 ] || v=100; echo "$v" > "$file" ;;
+	down) v=$(( $(get) - 10 )); [ "$v" -ge 0 ] || v=0; echo "$v" > "$file" ;;
+	*) echo "usage: brightness get | set <0-100>" >&2; exit 1 ;;
+esac
+exit 0

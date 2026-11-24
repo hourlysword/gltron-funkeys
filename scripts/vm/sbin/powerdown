@@ -7,8 +7,10 @@
 #                     over does, or `powerdown handle`)
 #   handle            kills the scheduled power-offs
 #   now               lists the files it has open, and the files any process has open for writing on the card
-#                     (FunKey-OS remounts the SD card read-only next, which such a file prevents), syncs, and marks
-#                     the system as powering off (/run/rebooting): the VM's init then cuts the power
+#                     (FunKey-OS remounts the SD card read-only next, which such a file prevents), syncs, marks the
+#                     system as powering off (/run/rebooting), switches the amplifier off and remounts the card (the
+#                     VM's disk) read-only, as FunKey-OS's `ro` does: what still runs until the VM's init cuts the
+#                     power a moment later can write nothing there any more, as on the console
 # schedule and now also log the state of the game's settings file, which shows whether the power-off wrote it.
 #
 # usage: powerdown now | handle | schedule <delay>
@@ -67,7 +69,13 @@ now() {
 	echo "$(up) powerdown now: settings: $(settings_state)" >> "$log"
 	sync
 	touch /run/rebooting
-	echo "$(up) powerdown now: synced, powering off" >> "$log"
+	audio_amp off
+	if mount -o remount,ro / 2> /dev/null; then
+		ro="the card read-only"
+	else
+		ro="the card NOT read-only (busy)"
+	fi
+	echo "$(up) powerdown now: synced, $ro, powering off" >> "$log"
 }
 case "$1" in
 	schedule)

@@ -40,7 +40,8 @@ void funkey_settings_force(void);
    the event. Other keys, and every key without the console's behaviour, are returned as they are. */
 int funkey_key(int sym, int down);
 
-/* Every turn of the main loop: quits, or powers off, when a signal asked for it. */
+/* Every turn of the main loop: quits, or powers off, when a signal asked for it, and opens the FunKey menu the Menu
+   button asked for in a round once the round is paused. */
 void funkey_loop(void);
 
 /* The way out: settings written (not in the timedemo), the sound stopped, SDL closed (the console given back), the

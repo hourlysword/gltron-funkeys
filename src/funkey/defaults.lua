@@ -18,6 +18,12 @@ settings.display_type = 3
 settings.playEffects = 1
 settings.playMusic = 1
 
+-- Two players' views one above the other, 240x120 each (side by side, 120x240, is the other choice); the 2D map
+-- "small", a quarter of a view's shorter side: 60 pixels square in the top right corner of one view
+settings.split_layout = 0
+settings.map_ratio_w = 0.25
+settings.map_ratio_h = 0.25
+
 -- Textures sampled at their nearest texel (upstream's switch for software rendering): much cheaper than bilinear
 -- filtering, and on the console's own screen the grain it gives the far floor was judged fine.
 settings.softwareRendering = 1
@@ -59,11 +65,11 @@ function funkey_copy (t)
 end
 
 -- The layout "one" or "two" into settings.keys; what was in use goes back into its own layout first, with whatever
--- was rebound in the game's key menu
+-- was rebound in the game's key menu. 1 if it changed the layout, 0 if it was there already.
 function funkey_use_keys (layout)
    local keys = settings.funkey_keys
    if keys == nil or keys[layout] == nil or keys.loaded == layout then
-      return
+      return 0
    end
    if keys[keys.loaded] ~= nil then
       for i = 1, getn(keys[keys.loaded]) do
@@ -74,6 +80,24 @@ function funkey_use_keys (layout)
       settings.keys[i] = funkey_copy(keys[layout][i])
    end
    keys.loaded = layout
+   return 1
+end
+
+-- The buttons by key code, by the names the game's key menu shows (scripts/menu_functions.lua). Defined only here,
+-- they are also how the game's menus know they are on the console (scripts/menu.lua): the key menu then has the two
+-- layouts, and players 3 and 4 can only be computer players or none.
+funkey_buttons = {
+   [117] = "Up", [100] = "Down", [108] = "Left", [114] = "Right", [97] = "A", [98] = "B", [120] = "X", [121] = "Y",
+   [109] = "L", [110] = "R", [115] = "Start", [107] = "Fn", [113] = "Menu"
+}
+
+-- Why the key menu cannot bind this button, or nil if it can: the layer keeps Start (pause), Fn (the game's menu),
+-- Menu (the FunKey menu) and, with one player, X (the camera) for itself (src/funkey/keys.c).
+function funkey_refuse (key)
+   if key == 115 or key == 107 or key == 113 or (key == 120 and settings.funkey_keys.loaded ~= "two") then
+      return funkey_buttons[key] .. " is reserved"
+   end
+   return nil
 end
 
 settings.keys[1] = funkey_copy(settings.funkey_keys.one[1])

@@ -1,27 +1,85 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Stand-in for FunKey-OS's instant_play in the test VM. "save <program> [args...]" logs the command line (quoted as
-# the real one quotes it, with its working directory) into /tmp/funkey-os.log and saves it in /mnt/instant_play, as
-# the real one does to run it at the next boot, then runs `powerdown now` in its place. Anything else is logged.
-# GLtron does not use Instant Play yet: a call shows up in the log.
+# Stand-in for FunKey-OS's instant_play in the test VM, doing what the console's does (FunKey-OS 2.3.0,
+# rootfs-overlay/usr/local/sbin/instant_play), and logging into /tmp/funkey-os.log what it does:
+#   save <program> [args...]  writes the relaunch into /mnt/instant_play: the name of <program> in the folder that
+#               `pid record` last noted (/var/run/pid_path), then the arguments, each in single quotes, then " &" and
+#               the lines `pid record $!`, `wait $!` and `pid erase`; then runs `powerdown now` in its place.
+#   load        what FunKey-OS runs at boot: the OPK of the last run (/mnt/last_opk) mounted at /opk again; if there
+#               is a relaunch, `keymap resume`, the file moved to /mnt/resume_play and sourced by this shell, removed,
+#               `keymap default` and `termfix_all`; then, unless the system is powering off again, the OPK unmounted
+#               and /mnt/last_opk removed.
 #
-# usage: instant_play save <program> [args...] | <anything>
+# usage: instant_play save <program> [args...] | load
 #
 # Adapted from my other FunKey S projects.
 log=/tmp/funkey-os.log
 up() { cut -d' ' -f1 /proc/uptime; }
+INSTANT_PLAY_FILE=/mnt/instant_play
+RESUME_PLAY_FILE=/mnt/resume_play
+LAST_OPK_FILE=/mnt/last_opk
+PID_PATH=/var/run/pid_path
+REBOOTING_FILE=/run/rebooting
+
 case "$1" in
 	save)
+		[ $# -ge 2 ] || { echo "$(up) instant_play $*: usage" >> "$log"; exit 1; }
 		shift
-		line=""
-		for arg in "$@"; do
-			line="$line'$(printf '%s' "$arg" | sed "s/'/'\\\\''/g")' "
+		given="$*"
+		bin=$(printf %s "$1" | sed "s/'/'\\\\''/g")
+		bin_name=$(basename "$bin")
+		bin_path="$(cat $PID_PATH)"/"$bin_name"
+		echo -n "" > "$INSTANT_PLAY_FILE"
+		printf "'" >> "$INSTANT_PLAY_FILE"
+		echo -n "$bin_path" >> "$INSTANT_PLAY_FILE"
+		printf "' " >> "$INSTANT_PLAY_FILE"
+		shift
+		while [ "$#" != "0" ]; do
+			printf "'" >> "$INSTANT_PLAY_FILE"
+			printf %s "$1" | sed "s/'/'\\\\''/g" >> "$INSTANT_PLAY_FILE"
+			printf "' " >> "$INSTANT_PLAY_FILE"
+			shift
 		done
-		echo "$(up) instant_play save $line(PID $$, working directory $(pwd))" >> "$log"
-		echo "$line" > /mnt/instant_play
+		cat << EOF >> "$INSTANT_PLAY_FILE"
+&
+pid record \$!
+wait \$!
+pid erase
+EOF
+		echo "$(up) instant_play save $given (PID $$): $INSTANT_PLAY_FILE: $(tr '\n' '|' < "$INSTANT_PLAY_FILE")" >> "$log"
 		exec powerdown now
+		;;
+	load)
+		echo "$(up) instant_play load (PID $$, HOME ${HOME-unset}, working folder $(pwd))" >> "$log"
+		umount /opk > /dev/null 2>&1
+		if [ -r "$LAST_OPK_FILE" ]; then
+			last_opk=$(cat "$LAST_OPK_FILE")
+			if mount -t squashfs "$last_opk" /opk; then
+				echo "$(up) instant_play load: mounted $last_opk at /opk" >> "$log"
+			else
+				echo "$(up) instant_play load: cannot mount $last_opk at /opk" >> "$log"
+			fi
+		fi
+		rm -f "$RESUME_PLAY_FILE"
+		if [ -f "$INSTANT_PLAY_FILE" ]; then
+			keymap resume
+			echo "$(up) instant_play load: restarting with: $(tr '\n' '|' < "$INSTANT_PLAY_FILE")" >> "$log"
+			mv "$INSTANT_PLAY_FILE" "$RESUME_PLAY_FILE"
+			. "$RESUME_PLAY_FILE"
+			rm -f "$RESUME_PLAY_FILE"
+			echo "$(up) instant_play load: the relaunch ended" >> "$log"
+			keymap default
+			termfix_all
+		else
+			echo "$(up) instant_play load: no relaunch" >> "$log"
+		fi
+		if [ -r "$LAST_OPK_FILE" -a ! -f "$REBOOTING_FILE" ]; then
+			umount /opk
+			rm "$LAST_OPK_FILE"
+		fi
 		;;
 	*)
 		echo "$(up) instant_play $*" >> "$log"
+		exit 1
 		;;
 esac

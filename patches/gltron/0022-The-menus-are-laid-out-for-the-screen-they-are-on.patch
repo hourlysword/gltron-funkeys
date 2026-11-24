@@ -1,0 +1,657 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 14:12:42 -0500
+Subject: [PATCH] The menus are laid out for the screen they are on
+
+drawMenu() gave the menu the bottom 40% of the screen and sized its
+characters to fit the longest label and value there: at 240x240 the
+main menu had 16-pixel characters, but the Game menu 9, Game Rules 6
+and the detail and audio menus 5, on the brightest part of the
+picture.
+
+The menu now fills the screen under the logo: the current menu's
+caption first, then a line for each item, its label at the left and its
+value at the right. The characters are the largest that let every line
+fit, from a fifteenth of the screen's height down to a twenty-fourth
+(16 to 10 pixels at 240x240); a value that does not fit beside its
+label even then goes on a line of its own. The picture under the menu
+is darkened. A list is as wide as its longest label, so that stepping
+through its values does not change the layout.
+
+What the menus offer is trimmed to what the game has, and the labels
+are shortened to fit 18 to 20 characters to a line. Configure Joystick
+and Screen Options go (the joystick and the window are left to the
+settings file), and so do the art pack and song items (one of each
+ships), the mipmap filter (nothing is sampled through it with nearest
+filtering, the console's setting), the stencil shadows (the port's
+OpenGL has no stencil), the mouse camera and the viewport choice (each
+human player has a view, the default). The detail options move up into
+the Video menu, and the cycle detail level "small screen" is "small".
+---
+ scripts/menu.lua           | 159 +++++------------------
+ scripts/menu_functions.lua |  15 +++
+ src/game/menu.c            | 260 +++++++++++++++++++++++--------------
+ 3 files changed, 207 insertions(+), 227 deletions(-)
+
+diff --git a/scripts/menu.lua b/scripts/menu.lua
+index 21bb6b7..505185c 100644
+--- a/scripts/menu.lua
++++ b/scripts/menu.lua
+@@ -16,6 +16,10 @@ MenuC = {
+    }
+ }
+ 
++-- Labels and values are kept short: the menus are laid out for the screen
++-- (src/game/menu.c), and on a 240x240 screen a line holds 18 to 20
++-- characters at the sizes that can still be read.
++
+ Menu = { 
+    -- menu after startup
+    current = "RootMenu",
+@@ -25,17 +29,13 @@ Menu = {
+    GameMenu = { type = MenuC.type.menu, caption = "Game" },
+    GameRulesMenu = { type = MenuC.type.menu, caption = "Game Rules" },
+    GameSettingsMenu = { type = MenuC.type.menu, caption = "Play Settings" },
+-   PlayerConfigMenu = { type = MenuC.type.menu, caption = "Configure Players" },
+-   KeyConfigMenu = { type = MenuC.type.menu, caption = "Configure Keys" },
+-   JoyConfigMenu = { type = MenuC.type.menu, caption = "Configure Joystick" },
++   PlayerConfigMenu = { type = MenuC.type.menu, caption = "Players" },
++   KeyConfigMenu = { type = MenuC.type.menu, caption = "Keys" },
+    Player1_KeyMenu = { type = MenuC.type.menu, caption = "Player 1" },
+    Player2_KeyMenu = { type = MenuC.type.menu, caption = "Player 2" },
+    Player3_KeyMenu = { type = MenuC.type.menu, caption = "Player 3" },
+    Player4_KeyMenu = { type = MenuC.type.menu, caption = "Player 4" },
+    VideoMenu = { type = MenuC.type.menu, caption = "Video" },
+-   TextureMenu = { type = MenuC.type.menu, caption = "Texture Options" },
+-   DetailsMenu = { type = MenuC.type.menu, caption = "Detail Options" },
+-   ScreenMenu = { type = MenuC.type.menu, caption = "Screen Options" },
+    AudioMenu = { type = MenuC.type.menu, caption = "Audio" },
+ 
+    -- Item definitions
+@@ -57,8 +57,8 @@ Menu = {
+ 
+    -- Game Rules
+ 	 GameType = {
+-			type = MenuC.type.list, caption = "Game type",
+-			labels = { "classic", "booster", "wall accell.", "both" },
++			type = MenuC.type.list, caption = "Type",
++			labels = { "classic", "booster", "wall accel.", "both" },
+ 			values = { 0, 1, 2, 3 },
+ 			read = 
+ 				 function()
+@@ -82,28 +82,28 @@ Menu = {
+ 				 end
+ 	 },
+    GameSpeed = { 
+-      type = MenuC.type.list, caption = "Game speed",
++      type = MenuC.type.list, caption = "Speed",
+       labels = { "boring", "normal", "fast", "crazy" },
+       values = { 5.0, 6.5, 8.5, 12.0 },
+       read = function() return settings.speed; end, 
+       store = function (value) settings.speed = value; c_resetGame(); end
+    },
+    BotSkill = {
+-      type = MenuC.type.list, caption = "Bot Skill",
++      type = MenuC.type.list, caption = "Bots",
+       labels = { "dumb", "normal", "strong", "the MCP himself" },
+       values = { 0, 1, 2, 3 },
+       read = function() return settings.ai_level; end,
+       store = function (value) settings.ai_level = value; end
+    },
+    ArenaSize = {
+-      type = MenuC.type.list, caption = "Arena Size",
++      type = MenuC.type.list, caption = "Arena",
+       labels = { "tiny", "medium", "big", "vast", "extreme" },
+       values = { 160, 240, 480, 720, 1200 },
+       read = function() return settings.grid_size; end,
+       store = function (value) settings.grid_size = value; c_resetGame(); end
+    },
+    EraseDeadPlayers = {    
+-      type = MenuC.type.list, caption = "Erase dead players",
++      type = MenuC.type.list, caption = "Erase crashed",
+       labels = { "off", "on" },
+       values = { 0, 1 },
+       read = function() return settings.erase_crashed; end,
+@@ -119,18 +119,11 @@ Menu = {
+       store = function(value) settings.fast_finish = value; end
+    },
+    CameraMode = {    
+-      type = MenuC.type.list, caption = "Camera mode",
+-      labels = { "circling", "behind", "cockpit", "mouse" },
+-      values = { 0, 1, 2, 3 },
++      type = MenuC.type.list, caption = "Camera",
++      labels = { "circling", "behind", "cockpit" },
++      values = { 0, 1, 2 },
+       read = function() return settings.camType; end,
+       store = function(value) settings.camType = value; c_resetCamera(); end
+-   },
+-   Viewports = {    
+-      type = MenuC.type.list, caption = "Viewports",
+-      labels = { "single", "split", "4 player", "auto" },
+-      values = { 0, 1, 2, 3 },
+-      read = function() return settings.display_type; end,
+-      store = function(value) settings.display_type = value; end
+    },
+ 	 Map = {
+ 			type = MenuC.type.list, caption = "2D Map",
+@@ -258,39 +251,14 @@ Menu = {
+       player = 4, event = "boost"
+    },
+ 
+-   -- Joystick
+-   Joy_Threshold = {
+-      type = MenuC.type.slider, caption = "Threshold",
+-      right = JoyThresholdUp,
+-      left = JoyThresholdDown,
+-      read = function() return format("%.0f%%", settings.joy_threshold * 100); end
+-   },
+-
+    -- TODO: fill in the rest of the items
+ 
+    -- Video
+ 
+-   Artpack = {
+-      type = MenuC.type.slider, caption = "Artpack",
+-      right = nextArtpack,
+-      left = previousArtpack,
+-      action = nextArtpack,
+-      read = function() return settings.current_artpack; end
+-   },
+ 	 -- Details
+-   Filtering = {
+-      type = MenuC.type.list, caption = "Mipmap filter",
+-      labels = { "nearest", "linear", "mipmap", "trilinear" },
+-      values = { 0, 1, 2, 3 },
+-      read = function() return settings.mipmap_filter; end,
+-      store = function(value) 
+-								 settings.mipmap_filter = value
+-								 c_reloadArtpack()
+-							end
+-   },
+    AlphaTrails = {
+-      type = MenuC.type.list, caption = "Transparent trails",
+-      labels = { "off", "on" },
++      type = MenuC.type.list, caption = "Trails",
++      labels = { "solid", "see-through" },
+       values = { 0, 1 }, 
+       read = function() return settings.alpha_trails; end,     
+       store = function(value) settings.alpha_trails = value; end
+@@ -316,19 +284,14 @@ Menu = {
+       read = function() return settings.show_recognizer; end,
+       store = function(value) settings.show_recognizer = value; end
+    },
++   -- "small" is the level for small screens: never the most detailed
++   -- model, and every shadow from the least detailed one
+    Lod = {
+-      type = MenuC.type.list, caption = "Cycle Detail",
+-      labels = { "small screen", "ugly", "low", "high", "ultra-high" },
++      type = MenuC.type.list, caption = "Cycle detail",
++      labels = { "small", "ugly", "low", "high", "ultra" },
+       values = { 4, 3, 2, 1, 0 },
+       read = function() return settings.lod; end,
+       store = function(value) settings.lod = value; end
+-   },
+-   ShadowStyle = {
+-      type = MenuC.type.list, caption = "Shadow Type",
+-      labels = { "stencil", "normal" },
+-      values = { 1, 0 },
+-      read = function() return settings.use_stencil; end,
+-      store = function(value) settings.use_stencil = value; c_video_restart(); end
+    },
+ 	 -- Status Display
+    FPS_Counter = {
+@@ -353,43 +316,6 @@ Menu = {
+       store = function(value) settings.show_scores = value; end
+    },
+ 
+-   -- Screen
+-   _320x240 = {
+-      type = MenuC.type.action, caption = "320 x 240",
+-      action =  function() settings.width = 320; settings.height = 240; c_video_restart(); end
+-   },
+-   _512x384 = {
+-      type = MenuC.type.action, caption = "512 x 384",
+-      action =  function() settings.width = 512; settings.height = 384; c_video_restart(); end
+-   },
+-   _640x480 = {
+-      type = MenuC.type.action, caption = "640 x 480",
+-      action =  function() settings.width = 640; settings.height = 480; c_video_restart(); end
+-   },
+-   _800x600 = {
+-      type = MenuC.type.action, caption = "800 x 600",
+-      action =  function() settings.width = 800; settings.height = 600; c_video_restart(); end
+-   },
+-   _1024x768 = {
+-      type = MenuC.type.action, caption = "1024 x 768",
+-      action =  function() settings.width = 1024; settings.height = 768; c_video_restart(); end
+-   },
+-   _1280x1024 = {
+-      type = MenuC.type.action, caption = "1280 x 1024",
+-      action =  function() settings.width = 1280; settings.height = 1024; c_video_restart(); end
+-   },
+-   _1600x1200 = {
+-      type = MenuC.type.action, caption = "1600 x 1200",
+-      action =  function() settings.width = 1600; settings.height = 1200; c_video_restart(); end
+-   },
+-   WindowMode = {
+-      type = MenuC.type.list, caption = "Windowed",
+-      labels = { "off", "on" },
+-      values = { 0, 1 },
+-      read = function() return settings.windowMode; end,
+-      store = function(value) settings.windowMode = value; c_video_restart(); end
+-   },
+-
+ 	 TimeDemo = {
+ 			type = MenuC.type.action, caption = "Time Demo",
+ 			action = function() c_timedemo(); end
+@@ -411,30 +337,16 @@ Menu = {
+       store = function(value) settings.playEffects = value; end
+    },
+    Music_Volume = {
+-      type = MenuC.type.slider, caption = "Music Volume",
++      type = MenuC.type.slider, caption = "Music volume",
+       right = function() MusicVolumeUp(); end,
+       left = function() MusicVolumeDown(); end,
+       read = function() return format("%.0f%%", settings.musicVolume * 100); end
+    },
+    FX_Volume = {
+-      type = MenuC.type.slider, caption = "FX Volume",
++      type = MenuC.type.slider, caption = "FX volume",
+       right = function() FXVolumeUp(); end,
+       left = function() FXVolumeDown(); end,
+       read = function() return format("%.0f%%", settings.fxVolume * 100); end
+-   },
+-   Song = {
+-      type = MenuC.type.slider, caption = "Song",
+-      right = function() nextTrack(); end,
+-      left = function() previousTrack(); end,
+-      action = function() nextTrack(); end,
+-      read = function()
+-								_,_,name = strfind(settings.current_track, "(.*)%..+")
+-								if name then
+-									 return name
+-								else
+-									 return settings.current_track
+-								end
+-						 end
+    }
+ }
+ 
+@@ -521,19 +433,18 @@ Menu.RootMenu.items = { "GameMenu", "VideoMenu", "AudioMenu", "Quit" }
+ 
+ Menu.GameMenu.items = { 
+    "StartGame", "ResetScores", "GameRulesMenu", 
+-   "GameSettingsMenu", "PlayerConfigMenu", "KeyConfigMenu", "JoyConfigMenu"
++   "GameSettingsMenu", "PlayerConfigMenu", "KeyConfigMenu"
+ }
+ 
+ Menu.GameRulesMenu.items = { 
+    "GameType", "GameSpeed", "BotSkill", "ArenaSize", "EraseDeadPlayers" 
+ }
+ 
+-Menu.GameSettingsMenu.items = { "FastFinish", "CameraMode", "Viewports", "Map" }
++Menu.GameSettingsMenu.items = { "FastFinish", "CameraMode", "Map" }
+ Menu.PlayerConfigMenu.items = { "Player1", "Player2", "Player3", "Player4" }
+ Menu.KeyConfigMenu.items = { 
+    "Player1_KeyMenu", "Player2_KeyMenu", "Player3_KeyMenu", "Player4_KeyMenu"
+ }
+-Menu.JoyConfigMenu.items = { "Joy_Threshold" }
+ Menu.Player1_KeyMenu.items = { 
+ 	"Player1_Left", "Player1_Right",
+ 	"Player1_GlanceLeft", "Player1_GlanceRight",
+@@ -556,22 +467,14 @@ Menu.Player4_KeyMenu.items = {
+ }
+ 
+ Menu.VideoMenu.items = {
+-	 "Artpack", "DetailsMenu", 
+-	 "ScreenMenu" --, "TimeDemo" 
+-}
+-
+-Menu.DetailsMenu.items = {
+-   "Filtering", "AlphaTrails", "Halos",
+-    -- "Lightcycles",
+-    "Recognizer", "Lod", 
+-	 "ShadowStyle", "FPS_Counter", "AI_Status", "Scores"
+-}
+-Menu.ScreenMenu.items = {
+-   "_320x240", "_512x384", "_640x480", "_800x600", "_1024x768", "_1280x1024",
+-   "_1600x1200", "WindowMode"
++   "AlphaTrails", "Halos",
++   -- "Lightcycles",
++   "Recognizer", "Lod",
++   "FPS_Counter", "AI_Status", "Scores"
++   --, "TimeDemo"
+ }
+ 
+-Menu.AudioMenu.items = { "Music", "FX", "Music_Volume", "FX_Volume", "Song" }
++Menu.AudioMenu.items = { "Music", "FX", "Music_Volume", "FX_Volume" }
+ 
+ -- initialization code
+ Menu.SetNames()
+diff --git a/scripts/menu_functions.lua b/scripts/menu_functions.lua
+index 8d302e9..487827c 100644
+--- a/scripts/menu_functions.lua
++++ b/scripts/menu_functions.lua
+@@ -84,6 +84,21 @@ GetMenuValueWidth = function ( menu )
+    return strlen( GetMenuValue[ Menu[menu].type ]( menu ) )
+ end
+ 
++-- The width of the item's longest value: for a list, the longest of its
++-- labels, so that stepping through them does not change the layout
++GetMenuValueMaxWidth = function ( menu )
++   local width = GetMenuValueWidth( menu )
++   if Menu[menu].type == MenuC.type.list then
++      local i
++      for i=1,getn(Menu[menu].labels) do
++	 if strlen(Menu[menu].labels[i]) > width then
++	    width = strlen(Menu[menu].labels[i])
++	 end
++      end
++   end
++   return width
++end
++
+ GetMenuValueString = function ( menu )
+    -- write(format("GetMenuValueString: '%s'\n", menu));
+    return GetMenuValue[ Menu[menu].type ]( menu )
+diff --git a/src/game/menu.c b/src/game/menu.c
+index c2b3d5e..b46784f 100644
+--- a/src/game/menu.c
++++ b/src/game/menu.c
+@@ -3,135 +3,197 @@
+ 
+ #include <string.h>
+ 
++/*
++  The menu is laid out for the screen it is on. It fills the screen under
++  the logo: the current menu's caption first (the main menu has none),
++  then a line for each item, its label at the left and its value, if it
++  has one, at the right. The characters are the largest that let every
++  line fit, at most a fifteenth of the screen's height and at least a
++  twenty-fourth (16 and 10 pixels at 240x240); an item whose value does
++  not fit beside its label even then gets a line of its own for the value.
++  The picture under the menu is darkened, so that the text stands out
++  from it.
++
++  Upstream gave the menu the bottom 40% of the screen, sized for 640
++  pixels and up: at 240x240 its longer menus had characters 4 to 8 pixels
++  high, on the brightest part of the picture.
++*/
++
++#define MENU_TOP 0.77f /* the top of the menu, under the logo */
++#define MENU_BOTTOM 0.02f
++#define MENU_SIDE 0.04f
++#define MENU_LINE 1.5f /* the line height, in characters */
++#define MENU_SHADE 0.55f /* how much of the picture under the menu is hidden */
++#define MENU_ITEMS 32
++
++typedef struct {
++  int nEntries;
++  int caption; /* the caption's length; 0 in the main menu */
++  int label[MENU_ITEMS]; /* the lengths of the items' labels */
++  int value[MENU_ITEMS]; /* and of their longest values */
++} MenuSize;
++
++/* the lines the menu takes with characters of this size, values beside
++   their labels (wrap 0) or, where that does not fit, under them (wrap 1);
++   0 if it does not fit */
++static int menuLines(const MenuSize *m, int size, int width, int height,
++                     int wrap) {
++  int chars = width / size;
++  int lines = m->caption ? 1 : 0;
++  int i;
++
++  if(m->caption > chars)
++    return 0;
++  for(i = 0; i < m->nEntries; i++) {
++    int line = m->label[i] + (m->value[i] ? 1 + m->value[i] : 0);
++    if(m->label[i] > chars || m->value[i] > chars)
++      return 0;
++    if(line <= chars)
++      lines++;
++    else if(wrap)
++      lines += 2;
++    else
++      return 0;
++  }
++  return lines * (int) (size * MENU_LINE) <= height ? lines : 0;
++}
++
++/* the colour of the item: the active one pulses between two colours */
++static void menuItemColor(int active) {
++  float color[4];
++  if(active) {
++    float active1[4];
++    float active2[4];
++    int j;
++    float t;
++    int time = SystemGetElapsedTime() & 4095;
++    t = sinf( time * PI / 2048.0 ) / 2.0f + 0.5f;
++
++    scripting_GetGlobal("menu_item_active1", NULL);
++    scripting_GetFloatArrayResult(active1, 4);
++    scripting_GetGlobal("menu_item_active2", NULL);
++    scripting_GetFloatArrayResult(active2, 4);
++
++    for(j = 0; j < 4; j++) {
++      color[j] = t * active1[j] + (1 - t) * active2[j];
++    }
++  } else {
++    scripting_GetGlobal("menu_item", NULL);
++    scripting_GetFloatArrayResult(color, 4);
++  }
++  glColor4fv(color);
++}
++
+ void drawMenu(Visual *d) {
+   /* draw Menu pCurrent */
+ 
+-  int i;
+-  int x, y, size, lineheight;
+-  int hsize, vsize;
+-  int max_label = 0;
+-  int max_data = 0;
+-  int nEntries;
++  MenuSize m;
+   char pMenuName[200];
+   int iActiveItem;
++  int i, size, lineheight, lines, wrap;
++  int left, right, top, bottom, y;
+ 
+   rasonly(d);
+ 
+-#define MENU_TEXT_START_X 0.08
+-#define MENU_TEXT_START_Y 0.40
+-
+-#define MENU_WIDTH 0.80
+-#define MENU_HEIGHT 0.40
+-
+-#define MENU_TEXT_LINEHEIGHT 1.5
+-
+-  x = (int) (d->vp_w * MENU_TEXT_START_X);
+-  y = (int) (d->vp_h * MENU_TEXT_START_Y);
++  left = (int) (d->vp_w * MENU_SIDE);
++  right = d->vp_w - left;
++  top = (int) (d->vp_h * MENU_TOP);
++  bottom = (int) (d->vp_h * MENU_BOTTOM);
+ 
+   /* obtain menu name */
+   scripting_Run("return Menu.current");
+   scripting_CopyStringResult(pMenuName, 200);
+   /* obtain some information about the active menu */
+   scripting_RunFormat("return getn( Menu.%s.items )", pMenuName);
+-  scripting_GetIntegerResult(&nEntries);
+-
+-  /* new stuff: calculate menu dimensions */
+-  for(i = 0; i < nEntries; i++) {
+-    int len_label = 0;
+-    int len_data = 0;
++  scripting_GetIntegerResult(&m.nEntries);
++  if(m.nEntries > MENU_ITEMS)
++    m.nEntries = MENU_ITEMS;
++  scripting_RunFormat("return strlen( Menu.%s.caption )", pMenuName);
++  scripting_GetIntegerResult(&m.caption);
+ 
++  for(i = 0; i < m.nEntries; i++) {
+     scripting_RunFormat("return strlen( Menu[Menu.%s.items[%d]].caption )", 
+ 			pMenuName, i + 1);
+-    scripting_GetIntegerResult(&len_label);
+-    len_label += 2; /* add ': ' */
+-    scripting_RunFormat("return GetMenuValueWidth( Menu.%s.items[%d] )",
++    scripting_GetIntegerResult(&m.label[i]);
++    scripting_RunFormat("return GetMenuValueMaxWidth( Menu.%s.items[%d] )",
+ 			pMenuName, i + 1);
+-    scripting_GetIntegerResult(&len_data);
++    scripting_GetIntegerResult(&m.value[i]);
++  }
+ 
+-    if(len_label > max_label) max_label = len_label;
+-    if(len_data > max_data) max_data = len_data;
++  /* the largest characters with every value beside its label; else the
++     largest with the values that need it under their labels */
++  lines = 0;
++  for(wrap = 0; wrap < 2; wrap++) {
++    for(size = d->vp_h / 15; size >= d->vp_h / 24 && size > 0; size--) {
++      lines = menuLines(&m, size, right - left, top - bottom, wrap);
++      if(lines)
++        break;
++    }
++    if(lines)
++      break;
++  }
++  if(!lines) {
++    /* too much for the screen: the smallest characters, as far as it goes */
++    size = d->vp_h / 24 > 0 ? d->vp_h / 24 : 1;
++    lines = (m.caption ? 1 : 0) + 2 * m.nEntries;
++    wrap = 1;
+   }
++  lineheight = (int) (size * MENU_LINE);
+ 
+-  /* adjust size so menu fits into MENU_WIDTH/HEIGHT */
++  /* the picture darkened under the menu */
++  glDisable(GL_TEXTURE_2D);
++  glEnable(GL_BLEND);
++  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
++  glColor4f(0, 0, 0, MENU_SHADE);
++  y = top - lines * lineheight - lineheight / 2;
++  if(y < 0)
++    y = 0;
++  glBegin(GL_QUADS);
++  glVertex2i(0, y);
++  glVertex2i(d->vp_w, y);
++  glVertex2i(d->vp_w, top + lineheight / 2);
++  glVertex2i(0, top + lineheight / 2);
++  glEnd();
+ 
+-  hsize = (int) ((float)d->vp_w * MENU_WIDTH / (float) (max_label + max_data));
+-  vsize = (int) ((float)d->vp_h * MENU_HEIGHT / 
+-		 ( (float)nEntries * MENU_TEXT_LINEHEIGHT));
++  scripting_Run("return Menu.active");
++  scripting_GetIntegerResult(&iActiveItem);
+ 
+-  size = (hsize < vsize) ? hsize : vsize;
++  /* the baseline of the first line: characters centred in their lines */
++  y = top - lineheight + (lineheight - size) / 2;
+ 
+-  lineheight = (int)( (float) size * MENU_TEXT_LINEHEIGHT);  
++  if(m.caption) {
++    char caption[100];
++    scripting_RunFormat("return Menu.%s.caption", pMenuName);
++    scripting_CopyStringResult(caption, sizeof(caption));
++    glColor4f(0.4f, 0.8f, 1.0f, 1.0f);
++    drawText(guiFtx, left, y, size, caption);
++    y -= lineheight;
++  }
+ 
+-  /* printf("%d %d %d %d %d\n", x, y, size, maxw, pCurrent->nEntries); */
+-  /* draw the entries */
++  for(i = 0; i < m.nEntries; i++) {
++    char line_label[100];
++    char line_data[100];
++    int len_data;
+ 
+-  scripting_Run("return Menu.active");
+-  scripting_GetIntegerResult(&iActiveItem);
++    menuItemColor(i == iActiveItem - 1);
+ 
+-  glEnable(GL_BLEND);
+-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+-  for(i = 0; i < nEntries; i++) {
+-    if(i == iActiveItem - 1) {
+-      float color[4];
+-      float active1[4];
+-      float active2[4];
+-      int j;
+-      float t;
+-      int time = SystemGetElapsedTime() & 4095; 
+-      t = sinf( time * PI / 2048.0 ) / 2.0f + 0.5f;
+-
+-			scripting_GetGlobal("menu_item_active1", NULL);
+-      scripting_GetFloatArrayResult(active1, 4);
+-			scripting_GetGlobal("menu_item_active2", NULL);
+-      scripting_GetFloatArrayResult(active2, 4);
+-
+-      for(j = 0; j < 4; j++) {
+-	color[j] = t * active1[j] + (1 - t) * active2[j];
+-      }
+-      glColor4fv(color);
+-      /* fprintf(stderr, "%.2f: %.2f %.2f %.2f\n", 
+-	 t, color[0], color[1], color[2]); */
+-    } else {
+-      float color[4];
+-			scripting_GetGlobal("menu_item", NULL);
+-      scripting_GetFloatArrayResult(color, 4);
+-      glColor4fv(color);
++    scripting_RunFormat("return "
++			"GetMenuValueString( Menu.%s.items[%d] )",
++			pMenuName, i + 1);
++    scripting_CopyStringResult(line_data, sizeof(line_data));
++    scripting_RunFormat("return Menu[Menu.%s.items[%d]].caption",
++			pMenuName, i + 1);
++    scripting_CopyStringResult(line_label, sizeof(line_label));
++    len_data = strlen(line_data);
++
++    drawText(guiFtx, left, y, size, line_label);
++    if(len_data) {
++      if(wrap && (m.label[i] + 1 + m.value[i]) * size > right - left)
++	y -= lineheight;
++      drawText(guiFtx, right - len_data * size, y, size, line_data);
+     }
+-
+-      {
+-	char line_label[100];
+-	char line_data[100];
+-	scripting_RunFormat("return "			    
+-			    "GetMenuValueString( Menu.%s.items[%d] )",
+-			    pMenuName, i + 1);
+-	scripting_CopyStringResult(line_data, sizeof(line_data));
+-
+-	if(line_data[0] != 0)
+-	  scripting_RunFormat("return "
+-			      "Menu[Menu.%s.items[%d]].caption .. ': '",
+-			      pMenuName, i + 1);
+-	else
+-	  scripting_RunFormat("return "
+-			      "Menu[Menu.%s.items[%d]].caption",
+-			      pMenuName, i + 1);
+-
+-	scripting_CopyStringResult(line_label, sizeof(line_label));
+-
+-	drawText(guiFtx, x, y, size, line_label);
+-	drawText(guiFtx, x + max_label * size, y, size, line_data);
+-      }
+-
+-    /*
+-    if(i == pCurrent->iHighlight) 
+-      drawSoftwareHighlight(x, y, size, ((Menu*)*(pCurrent->pEntries + i))->display.szCaption);
+-    */
+     y -= lineheight;
+   }
+   
+   glDisable(GL_BLEND);
+ }
+-
+-
+-
+-
+-

@@ -17,6 +17,9 @@
  * a "[funkey]" line goes to the log: the pictures shown, the frame time (from one picture shown to the next, the
  * sleep left out), the present time (the picture finished, copied and handed over), the resident memory.
  *
+ * The FunKey menu (menu.c) draws over the last picture softgl finished and shows pictures of its own the same way;
+ * the time it is open counts in no period of the 5-second line.
+ *
  * Adapted from my other FunKey S projects.
  */
 #include <stdio.h>
@@ -64,15 +67,12 @@ static struct {
     double frame_sum, frame_max, present_sum;
 } stats;
 
-/* softgl's picture (RGB565, row 0 at the top) to the surface: copied row by row when the surface is RGB565 too, as
-   it is when SDL gives the 16 bits per pixel asked for, otherwise blitted by SDL, which converts */
-static void present(void)
+/* A picture (RGB565, row 0 at the top) to the surface: copied row by row when the surface is RGB565 too, as it is
+   when SDL gives the 16 bits per pixel asked for, otherwise blitted by SDL, which converts */
+static void copy_to_screen(const unsigned short *picture, int w, int h, int pitch)
 {
-    int w, h, pitch, y;
-    const unsigned short *picture = softgl_picture(gl, &w, &h, &pitch);
     const SDL_PixelFormat *f = screen->format;
-    if (!picture)
-        return;
+    int y;
     if (f->BitsPerPixel == 16 && f->Rmask == 0xF800 && f->Gmask == 0x07E0 && f->Bmask == 0x001F) {
         if (w > screen->w)
             w = screen->w;
@@ -92,6 +92,15 @@ static void present(void)
             SDL_FreeSurface(s);
         }
     }
+}
+
+/* softgl's picture to the surface */
+static void present(void)
+{
+    int w, h, pitch;
+    const unsigned short *picture = softgl_picture(gl, &w, &h, &pitch);
+    if (picture)
+        copy_to_screen(picture, w, h, pitch);
 }
 
 /* The surface's picture on the screen */
@@ -131,6 +140,21 @@ static void sleep_for(double seconds)
     }
 }
 
+/* The period's line, up to t, and a new period from t */
+static void stats_line(double t)
+{
+    double period = t - stats.start;
+    char sound[160];
+    funkey_sound_notes(sound, sizeof(sound));
+    funkey_log("%.1f s: %d pictures (%.1f a second), frame %.1f ms mean, %.1f max, present %.2f ms mean, "
+               "resident %.1f MB%s",
+               period, stats.pictures, stats.pictures / period,
+               stats.frames ? stats.frame_sum / stats.frames * 1000 : 0, stats.frame_max * 1000,
+               stats.present_sum / stats.pictures * 1000, resident_mb(), sound);
+    memset(&stats, 0, sizeof(stats));
+    stats.start = t;
+}
+
 /* After a picture is shown (started at t0, shown at t1): the 5-second line, then the sleep up to the next picture */
 static void pace(double t0, double t1)
 {
@@ -146,18 +170,8 @@ static void pace(double t0, double t1)
     }
     if (stats.start == 0)
         stats.start = t1;
-    if (t1 - stats.start >= STATS_SECONDS) {
-        double period = t1 - stats.start;
-        char sound[160];
-        funkey_sound_notes(sound, sizeof(sound));
-        funkey_log("%.1f s: %d pictures (%.1f a second), frame %.1f ms mean, %.1f max, present %.2f ms mean, "
-                   "resident %.1f MB%s",
-                   period, stats.pictures, stats.pictures / period,
-                   stats.frames ? stats.frame_sum / stats.frames * 1000 : 0, stats.frame_max * 1000,
-                   stats.present_sum / stats.pictures * 1000, resident_mb(), sound);
-        memset(&stats, 0, sizeof(stats));
-        stats.start = t1;
-    }
+    if (t1 - stats.start >= STATS_SECONDS)
+        stats_line(t1);
 
     if (!funkey_timedemo()) {
         if (g_due > t1) {
@@ -180,6 +194,41 @@ void SystemSwapBuffers(void)
     show();
     if (funkey_console())
         pace(t0, funkey_now());
+}
+
+/* ---- the FunKey menu's pictures (menu.c) ---------------------------------------------------------------------- */
+
+const unsigned short *funkey_video_picture(int *w, int *h, int *pitch)
+{
+    return gl ? softgl_picture(gl, w, h, pitch) : NULL;
+}
+
+void funkey_video_show(const unsigned short *picture, int w, int h, int pitch)
+{
+    if (!screen)
+        return;
+    copy_to_screen(picture, w, h, pitch);
+    show();
+}
+
+void funkey_video_refresh(void)
+{
+    if (screen)
+        show();
+}
+
+void funkey_video_menu(int open)
+{
+    if (!funkey_console())
+        return;
+    if (open) {
+        /* the period so far gets its line: the time the menu is open is no frame of the game's */
+        if (stats.pictures > 0)
+            stats_line(funkey_now());
+        memset(&stats, 0, sizeof(stats));
+    }
+    g_last = 0;
+    g_due = 0;
 }
 
 void SystemInitWindow(int x, int y, int w, int h)

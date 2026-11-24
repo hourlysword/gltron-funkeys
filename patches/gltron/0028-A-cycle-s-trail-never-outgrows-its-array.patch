@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 14:12:52 -0500
+Subject: [PATCH] A cycle's trail never outgrows its array
+
+Each turn starts a new segment of the cycle's trail, in an array of
+MAX_TRAIL (1,000) segments that nothing checked: a cycle turning 1,000
+times in one round would have written past its end. A cycle whose trail
+is full now goes on straight when it turns. The computer players make
+13 to 47 turns in a round of the timedemo, on the demo's arena, the
+default one and the largest: no normal game comes near, and the
+timedemo's state hashes are unchanged.
+---
+ src/game/engine.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/game/engine.c b/src/game/engine.c
+index 716d9e9..87a862f 100644
+--- a/src/game/engine.c
++++ b/src/game/engine.c
+@@ -195,6 +195,10 @@ void newTrail(Data* data) {
+       
+ void doTurn(GameEvent *e, int direction) {
+ 	Data *data = game->player[e->player].data;
++	/* a trail holds MAX_TRAIL segments, a turn starting the next: a cycle
++		 that has turned that often goes on straight */
++	if(data->trailOffset >= MAX_TRAIL - 1)
++		return;
+ 	newTrail(data);
+ 	data->last_dir = data->dir;
+ 	data->dir = (data->dir + direction) % 4;

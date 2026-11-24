@@ -8,7 +8,9 @@ usage: scripts/vm/sound.py <run.wav>
 The first form prints the loudness (RMS, and the peak in brackets) of each channel for every second that isn't
 silent, then each channel's peak over the whole recording, and the right channel's level: the commonest size of
 its samples that aren't silent. For the test tone, a square wave, that level is the wave's amplitude as it reached
-the speaker; for the game's own music it means little.
+the speaker; for the game's own music it means little. Last, the silences of 3 s or more between the first second
+with sound and the last one ("sound: silences: 28-40 s (13 s), ..."): the game's music has none of its own, so they
+are the times the game stopped its sound (the FunKey menu open, say).
 
 --tone writes the test tone, which make-vm.sh puts in the VM and run.sh's FKVM_TONE makes the game play as its
 music: a square wave of TONE_AMPLITUDE at 441 Hz on the left channel only, 10 s long (the game loops its music),
@@ -58,6 +60,7 @@ def report(path):
     if channels != 2 or width != 2:
         raise SystemExit(f"sound: {channels} channel(s) of {8 * width} bits: expected 16-bit stereo")
     loud = []
+    loud_seconds = []
     peaks = [0, 0]
     sizes = collections.Counter()
     for second in range(math.ceil(frames / rate)):
@@ -69,6 +72,7 @@ def report(path):
         sizes.update(abs(v) for v in samples[1::2] if v != 0)
         if rms[0] >= 10 or rms[1] >= 10:
             loud.append(f"{second} s: left {rms[0]:.0f} ({peak[0]}), right {rms[1]:.0f} ({peak[1]})")
+            loud_seconds.append(second)
     print(f"sound: {frames / rate:.1f} s at {rate} Hz; RMS (peak) of the seconds that aren't silent: "
           + ("; ".join(loud) if loud else "none"))
     print(f"sound: peaks: left {peaks[0]}, right {peaks[1]}")
@@ -77,6 +81,8 @@ def report(path):
         print(f"sound: right level: {level} ({100 * count / sum(sizes.values()):.0f}% of its sound)")
     else:
         print("sound: right level: silent")
+    silences = [(a + 1, b - 1) for a, b in zip(loud_seconds, loud_seconds[1:]) if b - a - 1 >= 3]
+    print("sound: silences: " + (", ".join(f"{a}-{b} s ({b - a + 1} s)" for a, b in silences) or "none"))
 
 
 def main():

@@ -7,10 +7,12 @@
  *
  * With the console's behaviour on, funkey_key() hands each screen the keys it understands:
  *   menus (gui):       Up, Down move; Left, Right change a value; A or Start confirm; B or Fn back
- *   play (game):       Start pauses, Fn opens the menu, X changes the camera (one player only); every other button
- *                      goes to the game as it is, to be matched against settings.keys, upstream's key bindings
+ *   play (game):       Start pauses, Fn opens the menu, X changes the camera with one player; every other button
+ *                      (X too, with two players) goes to the game as it is, to be matched against settings.keys,
+ *                      upstream's key bindings
  *   paused (pause):    Start resumes (or starts the next round), Fn opens the menu; nothing else
- *   key prompt (configure): the button as it is: a binding records the FunKey's button itself
+ *   key prompt (configure): Fn leaves it; any other button as it is: a binding records the FunKey's button itself,
+ *                      and the menu refuses those the layer keeps (defaults.lua's funkey_refuse())
  *   the rest (credits, timedemo): as it is
  * Menu goes to funkey_menu() wherever it is pressed; the Fn combinations do nothing. Keys that are not the FunKey's
  * (f12 for a screenshot, from a script) pass as they are everywhere.
@@ -18,7 +20,8 @@
  * In play the bindings come from upstream's data, settings.keys, so that they can be rebound from the game's own key
  * menu. The console's two layouts (defaults.lua), one player alone or players 1 and 2 sharing the buttons, are kept
  * in settings.funkey_keys; funkey_use_keys() copies the one that fits into settings.keys, keeping what was rebound
- * there, as soon as a button is pressed in a round with the other.
+ * there, as soon as a button is pressed in a round with the other. The key menu loads the layout it shows the same
+ * way.
  */
 #include "funkey.h"
 #include "layer.h"
@@ -90,15 +93,15 @@ static int two_players(void)
     return humans == 3;
 }
 
-/* The layout that fits the round into settings.keys (defaults.lua's funkey_use_keys()) */
+/* The layout that fits the round into settings.keys (defaults.lua's funkey_use_keys(), which does nothing when it is
+   there already). Asked at every button in a round: the game's key menu loads the layout it shows too. */
 static void use_layout(int two)
 {
-    static int loaded = -1;
-    if (two == loaded)
-        return;
-    loaded = two;
-    scripting_RunFormat("if funkey_use_keys then funkey_use_keys(\"%s\") end", two ? "two" : "one");
-    funkey_log("buttons: the %s layout", two ? "two-player" : "one-player");
+    int swapped = 0;
+    scripting_RunFormat("return funkey_use_keys and funkey_use_keys(\"%s\") or 0", two ? "two" : "one");
+    scripting_GetIntegerResult(&swapped);
+    if (swapped)
+        funkey_log("buttons: the %s layout", two ? "two-player" : "one-player");
 }
 
 int funkey_key(int sym, int down)
@@ -130,7 +133,7 @@ int funkey_key(int sym, int down)
         switch (sym) {
         case KEY_START: return SDLK_SPACE;
         case KEY_FN: return SDLK_ESCAPE;
-        case KEY_X: return two ? SDLK_UNKNOWN : SDLK_F10;
+        case KEY_X: return two ? sym : SDLK_F10;
         default: return sym;
         }
     }
@@ -142,7 +145,10 @@ int funkey_key(int sym, int down)
         }
     case SCREEN_PROMPT:
         return sym == KEY_FN || sym == KEY_B ? SDLK_ESCAPE : SDLK_UNKNOWN;
-    default: /* the key prompt, the credits, the timedemo */
+    case SCREEN_CONFIGURE:
+        /* Fn leaves the prompt with nothing bound; the menu refuses the other buttons the layer keeps */
+        return sym == KEY_FN ? SDLK_ESCAPE : sym;
+    default: /* the credits, the timedemo */
         return sym;
     }
 }

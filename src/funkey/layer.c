@@ -32,9 +32,13 @@
 /* defaults.lua, as made into C by cmake/embed-text.cmake */
 extern const char funkey_defaults_lua[];
 
+/* The OPK's launcher (opk/gltron.sh), next to the program: what Instant Play relaunches at the next boot (fkos.h) */
+#define LAUNCHER "gltron.sh"
+
 static int g_console = -1;  /* the console's behaviour */
 static int g_timedemo;
 static const char *g_console_why = "";
+static double g_started;    /* when funkey_start() ran */
 
 double funkey_now(void)
 {
@@ -84,7 +88,8 @@ void funkey_start(int argc, const char *argv[])
     (void) argc;
     (void) argv;
 
-    fkos_init(); /* first: no other thread may exist yet */
+    fkos_init(LAUNCHER); /* first: no other thread may exist yet */
+    g_started = funkey_now();
     g_timedemo = timedemo != NULL && *timedemo;
     /* The launcher appends the output to its log: a line at a time, in order with stderr, and nothing left in a
        buffer when the power-off replaces the program */
@@ -143,12 +148,19 @@ void funkey_settings_force(void)
     }
 }
 
-void funkey_menu(void)
+/* The test hook FUNKEY_TEST_LOADING_SECONDS: loading takes that much longer (fkos.h) */
+static void test_slow_loading(void)
 {
-    static int told;
-    if (!told) {
-        funkey_log("the Menu button: no FunKey menu yet");
-        told = 1;
+    const char *env = getenv("FUNKEY_TEST_LOADING_SECONDS");
+    double seconds = env != NULL ? atof(env) : 0;
+    struct timespec ts;
+    if (seconds <= 0)
+        return;
+    funkey_log("test: loading takes %.1f s longer (the main loop's first turn waits)", seconds);
+    ts.tv_sec = (time_t) seconds;
+    ts.tv_nsec = (long) ((seconds - (double) ts.tv_sec) * 1e9);
+    while (nanosleep(&ts, &ts) != 0) {
+        /* interrupted: the rest */
     }
 }
 
@@ -193,19 +205,34 @@ static void power_off(void)
 {
     funkey_log("power-off: the main loop stops %.0f ms after the signal", fkos_poweroff_seconds() * 1000);
     test_hang("loop");
+    if (!fkos_poweroff_may_write_settings()) {
+        funkey_log("power-off: the watchdog has it already: the settings are left as they are");
+        for (;;) /* the watchdog ends this process */
+            pause();
+    }
     write_settings();
     fkos_poweroff_settings_written();
     test_hang("shutdown");
-    fkos_finish_poweroff(); /* on a FunKey: `powerdown now`, in place of this program */
+    fkos_finish_poweroff(); /* on a FunKey: Instant Play's `instant_play save` (or `powerdown now`) in its place */
     leave("the power-off signal (not a FunKey)", 0);
 }
 
 void funkey_loop(void)
 {
+    static int turning;
+    if (!turning) {
+        /* The end of loading: from here on a power-off is served below, no longer by the signal thread at once */
+        test_slow_loading();
+        fkos_main_loop_turns();
+        if (funkey_console() || fkos_takeover())
+            funkey_log("main loop: turning, %.1f s after the start", funkey_now() - g_started);
+        turning = 1;
+    }
     if (fkos_poweroff_requested())
         power_off();
     else if (fkos_stop_requested())
         leave("a stop signal", 1);
+    funkey_menu_turn();
 }
 
 void funkey_quit(const char *why)

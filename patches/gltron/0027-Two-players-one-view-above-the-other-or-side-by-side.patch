@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 14:12:50 -0500
+Subject: [PATCH] Two players: one view above the other, or side by side
+
+Two human players had two views one above the other, each 30 by 11.5 of
+the screen's 32 by 24 units with a margin round them, player 1's at the
+bottom, and the square view's field of view up and down, 105 degrees,
+which a view twice as wide as high stretches to 138 across. The two
+views now fill the screen, and Split in Play Settings lays them out:
+
+- stacked: one above the other, 240x120 each at 240x240, player 1's on
+  top. A view wider than high keeps the square view's field across and
+  shows a band of it a little above its middle: the camera behind a
+  cycle has the cycle about the middle and the horizon high, and the
+  band holds both. (A whole PC window of 4:3 is shown the same way.)
+- side by side: 120x240 each, player 1's on the left. A view higher
+  than wide keeps the field up and down and sees less across.
+
+A grey line divides the views, and they are laid out again when the
+choice changes (c_changeDisplay()). The four-view layout is as it was.
+---
+ scripts/config.lua             |  2 ++
+ scripts/menu.lua               | 10 +++++++-
+ src/game/globals.c             | 14 ++++++-----
+ src/game/scripting_interface.c |  7 ++++++
+ src/include/video/video.h      |  2 +-
+ src/video/gamegraphics.c       | 46 ++++++++++++++++++++++++++++++++--
+ src/video/video.c              |  9 +++++--
+ 7 files changed, 78 insertions(+), 12 deletions(-)
+
+diff --git a/scripts/config.lua b/scripts/config.lua
+index 92eb5b0..e3fdfc8 100644
+--- a/scripts/config.lua
++++ b/scripts/config.lua
+@@ -37,6 +37,8 @@ settings.ai_player4 = 1
+ settings.fast_finish = 1
+ settings.camType = 1
+ settings.display_type = 3
++-- two players' views: one above the other (0), or side by side (1)
++settings.split_layout = 0
+ 
+ -- video
+ settings.artpacks = { }
+diff --git a/scripts/menu.lua b/scripts/menu.lua
+index 472c3cf..06e0810 100644
+--- a/scripts/menu.lua
++++ b/scripts/menu.lua
+@@ -128,6 +128,14 @@ Menu = {
+       values = { 0, 1, 2 },
+       read = function() return settings.camType; end,
+       store = function(value) settings.camType = value; c_resetCamera(); end
++   },
++   -- two players' views: one above the other, or side by side
++   SplitLayout = {
++      type = MenuC.type.list, caption = "Split",
++      labels = { "stacked", "side by side" },
++      values = { 0, 1 },
++      read = function() return settings.split_layout; end,
++      store = function(value) settings.split_layout = value; c_changeDisplay(); end
+    },
+ 	 Map = {
+ 			type = MenuC.type.list, caption = "2D map",
+@@ -379,7 +387,7 @@ Menu.GameRulesMenu.items = {
+    "GameType", "GameSpeed", "BotSkill", "ArenaSize", "EraseDeadPlayers" 
+ }
+ 
+-Menu.GameSettingsMenu.items = { "FastFinish", "CameraMode", "Map" }
++Menu.GameSettingsMenu.items = { "FastFinish", "CameraMode", "SplitLayout", "Map" }
+ Menu.PlayerConfigMenu.items = { "Player1", "Player2", "Player3", "Player4" }
+ Menu.KeyConfigMenu.items = { 
+    "Player1_KeyMenu", "Player2_KeyMenu", "Player3_KeyMenu", "Player4_KeyMenu"
+diff --git a/src/game/globals.c b/src/game/globals.c
+index 1867d58..790003f 100644
+--- a/src/game/globals.c
++++ b/src/game/globals.c
+@@ -72,21 +72,23 @@ unsigned char debugcolors[6][4] = {
+ };
+ 
+ int vps = 4;
+-int vp_max[] = { 1, 2, 4, 1 }; /* windows in this display setting */
++int vp_max[] = { 1, 2, 4, 2 }; /* windows in this display setting */
+ 
+ /* currently, the screen is partitioned into 32 units horizontally,
+    and 24 units vertically */
+ 
+ /* these arrays have four members, for the four different visuals:
+-   single, split, quad, unused */
++   single, split (one view above the other, player 1's on top), quad,
++   split side by side (player 1's on the left); the two split ones fill
++   the screen, each view half of it */
+ 
+ /* the offset of the view, in virtual units */
+-float vp_x[4][4] = { { 0 },    { 1, 1 },  { 1, 16, 1, 16 }, { 10 } };
+-float vp_y[4][4] = { { 0 },    { 0.5f, 12.5f },   { 1, 1, 12.5f, 12.5f }, { 4.5 } } ;
++float vp_x[4][4] = { { 0 },    { 0, 0 },  { 1, 16, 1, 16 }, { 0, 16 } };
++float vp_y[4][4] = { { 0 },    { 12, 0 },   { 1, 1, 12.5f, 12.5f }, { 0, 0 } } ;
+ 
+ /* the width/height of the view, in virtual units */
+-float vp_w[4][4] = { { 32 },   { 30, 30 }, { 14, 14, 14, 14 }, { 20 } };
+-float vp_h[4][4] = { { 24 }, { 11.5f, 11.5f }, { 10.5f, 10.5f, 10.5f, 10.5f }, { 15 } };
++float vp_w[4][4] = { { 32 },   { 32, 32 }, { 14, 14, 14, 14 }, { 16, 16 } };
++float vp_h[4][4] = { { 24 }, { 12, 12 }, { 10.5f, 10.5f, 10.5f, 10.5f }, { 24, 24 } };
+ 
+ #ifdef DEPTH_SORT
+ int quadBufSize = 100;
+diff --git a/src/game/scripting_interface.c b/src/game/scripting_interface.c
+index dd71d97..e9ed677 100644
+--- a/src/game/scripting_interface.c
++++ b/src/game/scripting_interface.c
+@@ -70,6 +70,12 @@ int c_update_settings_cache(lua_State *L) {
+   return 0;
+ }
+ 
++/* the views laid out again, as the settings now say */
++int c_changeDisplay(lua_State *L) {
++  changeDisplay(-1);
++  return 0;
++}
++
+ int c_update_audio_volume(lua_State *L) { 
+  Sound_setMusicVolume(getSettingf("musicVolume"));
+  Sound_setFxVolume(getSettingf("fxVolume"));
+@@ -135,6 +141,7 @@ int c_SystemMainLoop(lua_State *L) {
+ void init_c_interface(void) {
+   scripting_Register("c_quitGame", c_quitGame);
+   scripting_Register("c_credits", c_credits);
++  scripting_Register("c_changeDisplay", c_changeDisplay);
+   scripting_Register("c_resetGame", c_resetGame);
+   scripting_Register("c_resetScores", c_resetScores);
+   scripting_Register("c_resetCamera", c_resetCamera);
+diff --git a/src/include/video/video.h b/src/include/video/video.h
+index e341f06..faec4ee 100644
+--- a/src/include/video/video.h
++++ b/src/include/video/video.h
+@@ -34,7 +34,7 @@ typedef struct {
+   float exp_radius; /* explosion of the cycle model */
+ } PlayerVisual;
+ 
+-enum { VP_SINGLE = 0, VP_SPLIT = 1, VP_FOURWAY = 2 }; // Viewport Type;
++enum { VP_SINGLE = 0, VP_SPLIT = 1, VP_FOURWAY = 2, VP_SPLIT_SIDE = 3 }; // Viewport Type;
+ 
+ #include "recognizer.h"
+ 
+diff --git a/src/video/gamegraphics.c b/src/video/gamegraphics.c
+index 9072fa1..09019f2 100644
+--- a/src/video/gamegraphics.c
++++ b/src/video/gamegraphics.c
+@@ -61,6 +61,31 @@ void drawGame(void) {
+     glEnable(GL_DEPTH_TEST);
+   }
+ 
++  /* two views: a line between them, a pixel into each at 240x240 */
++  if(vp_max[gViewportType] == 2) {
++    int x = 0, y = 0, w = gScreen->vp_w, h = gScreen->vp_h;
++    int line = gScreen->vp_h / 240 > 0 ? gScreen->vp_h / 240 : 1;
++    if(gViewportType == VP_SPLIT_SIDE) {
++      x = gScreen->vp_w / 2 - line;
++      w = 2 * line;
++    } else {
++      y = gScreen->vp_h / 2 - line;
++      h = 2 * line;
++    }
++    rasonly(gScreen);
++    glDisable(GL_DEPTH_TEST);
++    glDisable(GL_TEXTURE_2D);
++    glDisable(GL_BLEND);
++    glColor3f(0.5f, 0.5f, 0.5f);
++    glBegin(GL_QUADS);
++    glVertex2i(x, y);
++    glVertex2i(x + w, y);
++    glVertex2i(x + w, y + h);
++    glVertex2i(x, y + h);
++    glEnd();
++    glEnable(GL_DEPTH_TEST);
++  }
++
+   if (gSettingsCache.show_fps)
+     drawFPS(gScreen);
+ 
+@@ -331,8 +356,25 @@ void drawCam(Player *p, PlayerVisual* pV) {
+ 	
+   glMatrixMode(GL_PROJECTION);
+   glLoadIdentity();
+-  doPerspective(gSettingsCache.fov, (float) d->vp_w / (float) d->vp_h,
+-                gSettingsCache.znear, game2->rules.grid_size * 6.5f);
++  {
++    /* The field of view is a square view's, up and down and across. A
++       view higher than wide (two side by side) keeps it up and down and
++       sees less across. A view wider than high (one above the other) keeps
++       it across and shows a band of the square view, above its middle:
++       the camera behind a cycle has the cycle about the middle and the
++       horizon high, and the band holds both, the cycle low in it. */
++    float ratio = (float) d->vp_w / (float) d->vp_h;
++    float znear = gSettingsCache.znear;
++    float zfar = game2->rules.grid_size * 6.5f;
++    if(ratio > 1) {
++      float t = tanf(gSettingsCache.fov * PI / 360) * znear;
++      float h = t / ratio;
++      float c = 0.5f * (t - h);
++      glFrustum(-t, t, c - h, c + h, znear, zfar);
++    } else {
++      doPerspective(gSettingsCache.fov, ratio, znear, zfar);
++    }
++  }
+ 
+   glMatrixMode(GL_MODELVIEW);
+   glLoadIdentity();
+diff --git a/src/video/video.c b/src/video/video.c
+index 12086b6..4f085cb 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -208,6 +208,11 @@ static void defaultViewportPositions(void) {
+   viewport_content[3] = 3;
+ }
+ 
++/* two views: one above the other, or side by side (split_layout 1) */
++static int splitLayout(void) {
++  return getSettingi("split_layout") == 1 ? VP_SPLIT_SIDE : VP_SPLIT;
++}
++
+ 
+ /*
+   autoConfigureDisplay - configure viewports so every human player has one
+@@ -239,7 +244,7 @@ static void autoConfigureDisplay(void) {
+       vp = VP_SINGLE;
+       break;
+     case 2 :
+-      vp = VP_SPLIT;
++      vp = splitLayout();
+       break;
+     default :
+       defaultViewportPositions();
+@@ -260,7 +265,7 @@ void changeDisplay(int view) {
+     autoConfigureDisplay(); 
+   } else {
+     defaultViewportPositions(); 
+-    updateDisplay(view);
++    updateDisplay(view == VP_SPLIT ? splitLayout() : view);
+   }
+ 
+   // displayMessage(TO_STDOUT, "set display to %d", view);

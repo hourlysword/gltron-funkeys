@@ -6,8 +6,9 @@
 #   LGPL-2.1.txt                the GNU Lesser General Public License, for SDL_sound and libmikmod
 #   THIRD-PARTY-LICENSES.txt    every piece of other people's code built into the FunKey S program, with its notice
 #
-# The notices of Lua, libpng and zlib are taken from the very headers the program was built with, and musl's from the
-# release its maths functions were built from (scripts/funkey/build-libm.sh), so they follow the versions.
+# The notices of Lua, libpng, zlib, stb_truetype and font8x8 are taken from the very headers the program was built
+# with, and musl's from the release its maths functions were built from (scripts/funkey/build-libm.sh), so they follow
+# the versions.
 #
 # usage: scripts/funkey/licenses.sh <folder>
 #
@@ -22,6 +23,7 @@ install -m 644 "$GFK_REPO/opk/licenses/LGPL-2.1.txt" "$dir/LGPL-2.1.txt"
 
 include="$GFK_FUNKEY_SYSROOT/usr/include"
 pkgconfig="$GFK_FUNKEY_SYSROOT/usr/lib/pkgconfig"
+third="$GFK_REPO/src/third_party"
 version() { sed -n 's/^Version: *//p' "$pkgconfig/$1.pc"; }
 # A comment block of a header between two lines, without its comment marks
 block() { sed -n "/$2/,/$3/p" "$1" | sed -e 's/^ *\/\?\*\+\/\? \?//' -e 's/^/  /'; }
@@ -129,19 +131,38 @@ EOF
     cat <<EOF
 
 ----------------------------------------------------------------------------------------------------------------
+stb_truetype $(sed -n 's|^// stb_truetype.h - \(v[0-9.]*\) .*|\1|p' "$third/stb_truetype.h") (https://github.com/nothings/stb), which draws the FunKey menu's text with the console's own font.
+Public domain or, at your choice, the MIT licence; the MIT licence as the file gives it:
+
+EOF
+    sed -n '/^ALTERNATIVE A - MIT License$/,/^SOFTWARE\.$/p' "$third/stb_truetype.h" | sed -e '1d' -e 's/^/  /'
+    cat <<EOF
+
+----------------------------------------------------------------------------------------------------------------
+font8x8 (https://github.com/dhepper/font8x8), the FunKey menu's font where the console's is missing. Public domain,
+as the file says:
+
+EOF
+    sed -n '/^\/\*\*$/,/^ \*\*\/$/p' "$third/font8x8_basic.h" | sed -e '1d' -e '$d' |
+        sed -e 's/^ *\* \{0,1\}//' -e 's/^\/\/ \{0,1\}//' -e 's/^/  /'
+    cat <<EOF
+
+----------------------------------------------------------------------------------------------------------------
 The GCC runtime libraries (libgcc and libstdc++, https://gcc.gnu.org): Copyright (C) Free Software Foundation, Inc.
 GNU General Public License, version 3 or later, with the GCC Runtime Library Exception, version 3.1, which lets
 compiled programs carry them under the programs' own terms.
 
 ----------------------------------------------------------------------------------------------------------------
 Not inside the program: SDL 1.2 (https://www.libsdl.org, GNU Lesser General Public License) and the C library are
-the console's own and are used from there.
+the console's own and are used from there, and so is the font of the FunKey menu, Open Sans (Apache License 2.0),
+which the program reads from the console's firmware (/usr/games/menu_resources).
 EOF
 } > "$dir/THIRD-PARTY-LICENSES.txt"
 chmod 644 "$dir/THIRD-PARTY-LICENSES.txt"
 # (a notice that came out empty means a header or a release has changed shape: better no OPK than one without it)
 for notice in 'Permission is hereby granted, without written agreement' 'PNG Reference Library License' \
-        'Jean-loup Gailly' 'musl as a whole is licensed'; do
+        'Jean-loup Gailly' 'musl as a whole is licensed' 'Copyright (c) 2017 Sean Barrett' \
+        'THE SOFTWARE IS PROVIDED "AS IS"' 'Author: Daniel Hepper' 'International Business Machines'; do
     grep -q "$notice" "$dir/THIRD-PARTY-LICENSES.txt" ||
         { echo "licenses.sh: the notice with \"$notice\" is missing from THIRD-PARTY-LICENSES.txt" >&2; exit 1; }
 done

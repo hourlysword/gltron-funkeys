@@ -42,14 +42,25 @@ extern char **environ;
 /* Once the power-off is taken over, the game's other threads take the CPU before FunKey-OS's programs (`powerdown
    handle`, started then, among them): at nice -10 they get about 90% of it. */
 #define POWEROFF_NICE (-10)
+/* On a FunKey the game runs at this nice value from the start (fkos_init()): FunKey-OS's battery check runs a handful
+   of programs every 2 s, which at the same nice value took the CPU from the game for 15 to 20 ms at a time; with the
+   game's threads at -10, the worst frames of a two-view round fell from 30-36 ms to 23-30 ms (measured on the
+   console). */
+#define GAME_NICE (-10)
 /* The main loop has this long after the signal to write the settings and reach fkos_finish_poweroff()... (a closed
    lid cuts the power after 3 s) */
 #define WATCHDOG_SECONDS 2.0
 /* ...and this long in all, once it is finishing the power-off itself. */
 #define MAIN_FINISH_SECONDS 2.6
+/* A settings write under way when the watchdog powers off is waited for this long at most (inside the lid's 3 s) */
+#define WRITE_WAIT_SECONDS 0.5
 
 #define DEFAULT_NOTIFICATION "/sys/class/graphics/fb0/notification"
 #define SHUTTING_DOWN "   Shutting down..."
+
+/* Where FunKey-OS's `pid record` keeps the folder of the recorded program's executable, from which `instant_play
+   save` makes the relaunch's path (read here only to say in the log what will be relaunched) */
+#define PID_PATH "/var/run/pid_path"
 
 /* The display's SPI controller, in its runtime power management */
 #define SPI_POWER "/sys/devices/platform/soc/1c68000.spi/power/control"
@@ -61,11 +72,20 @@ enum stage {
     STAGE_WATCHDOG   /* the signal thread is */
 };
 
+/* Whether the main loop serves a power-off yet */
+enum loop {
+    LOOP_LOADING,      /* not yet: the game is loading */
+    LOOP_TURNING,      /* it does */
+    LOOP_POWERING_OFF  /* a power-off came during loading: the signal thread has it */
+};
+
 /* Shared between the threads: read and written with GCC's atomic built-ins */
 static int g_stage = STAGE_NONE;
+static int g_loop = LOOP_LOADING;
 static int g_stop_signal;
 static int g_handle_pid = -1;
 static int g_settings_written;
+static int g_settings_writing; /* the main loop is writing the settings for a power-off */
 static int g_spi_to_restore;
 static double g_poweroff_time;
 
@@ -74,9 +94,12 @@ static double g_main_finish_seconds = MAIN_FINISH_SECONDS;
 
 static int g_takeover; /* talk to FunKey-OS (the console, or stand-ins) */
 static const char *g_powerdown = "powerdown";
+static const char *g_instant_play = "instant_play";
+static char g_relaunch[256]; /* what `instant_play save` is given: the launcher next to the program ("": none) */
 static char g_schedule_pattern[128];
 static const char *g_notification = DEFAULT_NOTIFICATION;
 static char g_report[256];
+static char g_nice_report[128]; /* what fkos_init() did with the game's nice value ("": nothing) */
 static char g_spi_power_before[16];
 static struct sigaction g_old_crash_actions[NSIG];
 
@@ -171,17 +194,43 @@ static pid_t spawn_out(const char *program, const char *arg1, const char *arg2, 
     return pid;
 }
 
-/* Run `program arg1 [arg2]` and wait for it. Returns its exit status, or -1 if it couldn't run. */
-static int run_command(const char *program, const char *arg1, const char *arg2)
+/* Run `program arg1 [arg2]` and wait for it; the start of its standard output into out (if not NULL; its errors go
+   where the game's go). Returns its exit status, FKOS_NOT_RUN if it couldn't run, 128 + the signal that ended it. */
+static int run_command(const char *program, const char *arg1, const char *arg2, char *out, size_t size)
 {
-    int status;
-    pid_t pid = spawn_out(program, arg1, arg2, OUT_INHERIT);
+    int fds[2] = { -1, -1 }, status;
+    size_t got = 0;
+    pid_t pid;
+
+    if (out != NULL) {
+        out[0] = '\0';
+        if (pipe2(fds, O_CLOEXEC) != 0)
+            return FKOS_NOT_RUN;
+    }
+    pid = spawn_out(program, arg1, arg2, out != NULL ? fds[1] : OUT_INHERIT);
+    if (fds[1] >= 0)
+        close(fds[1]);
+    if (pid > 0 && out != NULL) {
+        for (;;) {
+            char rest[64];
+            ssize_t n = got + 1 < size ? read(fds[0], out + got, size - 1 - got) : read(fds[0], rest, sizeof(rest));
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                break;
+            if (got + 1 < size)
+                got += (size_t) n;
+        }
+        out[got] = '\0';
+    }
+    if (fds[0] >= 0)
+        close(fds[0]);
     if (pid <= 0)
-        return -1;
+        return FKOS_NOT_RUN;
     while (waitpid(pid, &status, 0) < 0)
         if (errno != EINTR)
-            return -1;
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+            return FKOS_NOT_RUN;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : FKOS_NOT_RUN;
 }
 
 static void write_notification(const char *text)
@@ -463,16 +512,69 @@ static void exec_command(const char *const argv[])
     }
 }
 
-/* Power off: `powerdown now` in place of this process. Prepares the process for exec: FunKey-OS remounts the SD card
-   read-only before powering off, which a file still open for writing there (the launcher's log, which stdout and
-   stderr go to) would prevent. Returns only if nothing could be run. */
+/* A line into the log through `fd` (exec_poweroff(), whose stderr goes nowhere by then) */
+static void log_to(int fd, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void log_to(int fd, const char *fmt, ...)
+{
+    char line[512];
+    va_list ap;
+    int n;
+    if (fd < 0)
+        return;
+    va_start(ap, fmt);
+    n = vsnprintf(line, sizeof(line) - 1, fmt, ap);
+    va_end(ap);
+    if (n < 0)
+        return;
+    if (n > (int) sizeof(line) - 2)
+        n = (int) sizeof(line) - 2;
+    line[n++] = '\n';
+    if (write(fd, line, (size_t) n) < 0) {
+        /* nowhere else to say it */
+    }
+}
+
+/* What the power-off hands over to, for the log: Instant Play with what it will relaunch, or the plain power-off */
+static void log_handover(const char *who)
+{
+    char folder[256] = "";
+    int fd, n = -1;
+
+    if (!g_relaunch[0]) {
+        fkos_log("[funkey] power-off (%s): '%s now'; no Instant Play (no launcher next to the program)", who,
+                 g_powerdown);
+        return;
+    }
+    if ((fd = open(PID_PATH, O_RDONLY | O_CLOEXEC)) >= 0) {
+        n = (int) read(fd, folder, sizeof(folder) - 1);
+        close(fd);
+    }
+    if (n > 0) {
+        const char *base = strrchr(g_relaunch, '/');
+        folder[n] = '\0';
+        folder[strcspn(folder, "\n")] = '\0';
+        fkos_log("[funkey] power-off (%s): Instant Play: '%s save %s', which runs '%s now'; FunKey-OS's program "
+                 "folder is %s, so the next boot runs %s/%s",
+                 who, g_instant_play, g_relaunch, g_powerdown, folder, folder, base ? base + 1 : g_relaunch);
+    } else {
+        fkos_log("[funkey] power-off (%s): Instant Play: '%s save %s', which runs '%s now'; FunKey-OS's program "
+                 "folder unknown (no %s)",
+                 who, g_instant_play, g_relaunch, g_powerdown, PID_PATH);
+    }
+}
+
+/* Power off: Instant Play's `instant_play save <launcher>` in place of this process, which records the relaunch for
+   the next boot and runs `powerdown now` itself; `powerdown now` if there is no launcher or instant_play can't run.
+   Prepares the process for exec: FunKey-OS remounts the SD card read-only before powering off, which a file still
+   open for writing there (the launcher's log, which stdout and stderr go to) would prevent. Returns only if nothing
+   could be run. */
 static void exec_poweroff(void)
 {
     struct sigaction nothing;
     sigset_t stop = stop_signals();
     int log_fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
     int null_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
-    const char *argv[3];
+    const char *argv[4];
     int fd, err;
 
     /* Late signals are caught by a handler that does nothing until the exec (which puts caught signals back to
@@ -495,8 +597,16 @@ static void exec_poweroff(void)
     for (fd = 3; fd < 1024; fd++)
         fcntl(fd, F_SETFD, FD_CLOEXEC);
 
-    /* Instant Play (M5) goes here: `instant_play save <program>` stores the relaunch for the next boot and runs
-       `powerdown now` itself. */
+    if (g_relaunch[0]) {
+        argv[0] = g_instant_play;
+        argv[1] = "save";
+        argv[2] = g_relaunch;
+        argv[3] = NULL;
+        exec_command(argv);
+        /* (the log is still open through log_fd, which the next exec closes) */
+        log_to(log_fd, "[funkey] power-off: could not run '%s save %s' (%s): '%s now' instead, no Instant Play",
+               g_instant_play, g_relaunch, strerror(errno), g_powerdown);
+    }
     argv[0] = g_powerdown;
     argv[1] = "now";
     argv[2] = NULL;
@@ -511,10 +621,45 @@ static void exec_poweroff(void)
     fkos_log("[funkey] power-off: could not run '%s now' (%s): the console stays on", g_powerdown, strerror(err));
 }
 
+/* The settings write the main loop may have under way, for WRITE_WAIT_SECONDS at most: neither cut short (an empty
+   file) nor left open for writing on the card when the process is replaced. The caller has set STAGE_WATCHDOG
+   first, so no write starts after this looks (fkos_poweroff_may_write_settings()). */
+static void wait_for_settings_write(void)
+{
+    double until = now() + WRITE_WAIT_SECONDS;
+    struct timespec ts = { 0, 10 * 1000 * 1000 };
+    if (!LOAD(g_settings_writing))
+        return;
+    while (LOAD(g_settings_writing) && now() < until)
+        nanosleep(&ts, NULL);
+    fkos_log("[funkey] power-off: the main loop was writing the settings: %s", LOAD(g_settings_writing)
+             ? "still not done, powering off anyway" : "done, waited for");
+}
+
+/* Power off from the signal thread (the watchdog, or a power-off during loading): never returns. */
+static void power_off_here(const char *who)
+{
+    struct sched_param normal;
+    wait_for_settings_write();
+    if (!g_takeover) {
+        fkos_log("[funkey] (not a FunKey) would run: %s; ending the program",
+                 g_relaunch[0] ? "instant_play save <launcher>" : "powerdown now");
+        _exit(128 + SIGUSR1);
+    }
+    kill_scheduled_poweroffs();
+    sync();
+    fkos_restore_spi_power();
+    /* exec keeps the thread's priority: FunKey-OS's scripts must not run in real time. */
+    memset(&normal, 0, sizeof(normal));
+    pthread_setschedparam(pthread_self(), SCHED_OTHER, &normal);
+    log_handover(who);
+    exec_poweroff();
+    _exit(128 + SIGUSR1);
+}
+
 static void watchdog(int stage)
 {
     int written = LOAD(g_settings_written);
-    struct sched_param normal;
     if (stage == STAGE_REQUESTED) {
         int expected = STAGE_REQUESTED;
         if (!CAS(g_stage, &expected, STAGE_WATCHDOG))
@@ -526,18 +671,22 @@ static void watchdog(int stage)
         fkos_log("[funkey] power-off watchdog: still not powered off %.0f ms after the signal; powering off from here",
                  (now() - g_poweroff_time) * 1000);
     }
-    if (!g_takeover) {
-        fkos_log("[funkey] (not a FunKey) would run: %s now; ending the program", g_powerdown);
-        _exit(128 + SIGUSR1);
-    }
-    kill_scheduled_poweroffs();
-    sync();
-    fkos_restore_spi_power();
-    /* exec keeps the thread's priority: FunKey-OS's scripts must not run in real time. */
-    memset(&normal, 0, sizeof(normal));
-    pthread_setschedparam(pthread_self(), SCHED_OTHER, &normal);
-    exec_poweroff();
-    _exit(128 + SIGUSR1);
+    power_off_here("the watchdog");
+}
+
+/* A power-off before the main loop turns: the game is loading, nothing is unsaved, and nothing else would serve it
+   before the watchdog. Powers off at once, unless the main loop has started meanwhile. */
+static void power_off_during_loading(void)
+{
+    int loading = LOOP_LOADING, requested = STAGE_REQUESTED;
+    if (!CAS(g_loop, &loading, LOOP_POWERING_OFF))
+        return; /* the main loop turns: it has it */
+    if (!CAS(g_stage, &requested, STAGE_WATCHDOG))
+        return;
+    fkos_log("[funkey] power-off during loading (the main loop has not started, nothing to write): powering off at "
+             "once, %.0f ms after the signal",
+             (now() - g_poweroff_time) * 1000);
+    power_off_here("during loading");
 }
 
 static void on_signal(int sig, const siginfo_t *info)
@@ -547,6 +696,8 @@ static void on_signal(int sig, const siginfo_t *info)
         int stage = LOAD(g_stage);
         if (stage == STAGE_NONE) {
             take_over_poweroff(info);
+            if (LOAD(g_loop) == LOOP_LOADING)
+                power_off_during_loading();
         } else if (g_takeover) {
             /* Each of FunKey-OS's triggers (power button, lid, low battery) schedules a power-off of its own. */
             int killed = kill_scheduled_poweroffs();
@@ -649,19 +800,71 @@ static void start_signal_thread(void)
     snprintf(g_report, sizeof(g_report), "signal thread at %s, %s", got, locked);
 }
 
-void fkos_init(void)
+/* The launcher Instant Play relaunches: `name` in the program's own folder, if it is there and can be run */
+static void find_relaunch(const char *name)
+{
+    char exe[sizeof(g_relaunch)];
+    size_t folder, length;
+    ssize_t n;
+    char *slash;
+
+    g_relaunch[0] = '\0';
+    if (name == NULL || !*name)
+        return;
+    n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n <= 0 || (size_t) n >= sizeof(exe) - 1)
+        return;
+    exe[n] = '\0';
+    if ((slash = strrchr(exe, '/')) == NULL)
+        return;
+    folder = (size_t) (slash + 1 - exe);
+    length = strlen(name);
+    if (folder + length >= sizeof(g_relaunch))
+        return;
+    memcpy(g_relaunch, exe, folder);
+    memcpy(g_relaunch + folder, name, length + 1);
+    if (access(g_relaunch, X_OK) != 0)
+        g_relaunch[0] = '\0';
+}
+
+/* On a FunKey, the FunKey build at GAME_NICE: this thread's nice value, which the threads started later (the signal
+   thread, SDL's sound thread) take from it, as do the commands the game runs */
+static void set_game_nice(void)
+{
+#ifdef FUNKEY_TARGET
+    int before;
+    if (!fkos_is_funkey())
+        return;
+    errno = 0;
+    before = getpriority(PRIO_PROCESS, 0);
+    if (errno != 0)
+        before = 0;
+    if (setpriority(PRIO_PROCESS, 0, GAME_NICE) == 0)
+        snprintf(g_nice_report, sizeof(g_nice_report), "the game's threads at nice %d (was %d), before "
+                 "FunKey-OS's programs", GAME_NICE, before);
+    else
+        snprintf(g_nice_report, sizeof(g_nice_report), "the game's threads NOT at nice %d (%s), still at %d",
+                 GAME_NICE, strerror(errno), before);
+#endif
+}
+
+void fkos_init(const char *launcher)
 {
     const char *env, *base;
     sigset_t stop = stop_signals();
 
     pthread_sigmask(SIG_BLOCK, &stop, NULL);
     signal(SIGPIPE, SIG_IGN);
+    set_game_nice(); /* (before any other thread exists, so that they all have it) */
 
     g_takeover = fkos_is_funkey();
     if ((env = getenv("FUNKEY_POWERDOWN")) != NULL && *env) {
         g_powerdown = env;
         g_takeover = 1;
     }
+    if ((env = getenv("FUNKEY_INSTANT_PLAY")) != NULL && *env)
+        g_instant_play = env;
+    find_relaunch(launcher);
     if ((env = getenv("FUNKEY_NOTIFICATION")) != NULL && *env)
         g_notification = env;
     if ((env = getenv("FUNKEY_TEST_WATCHDOG_SECONDS")) != NULL && atof(env) > 0) {
@@ -678,6 +881,17 @@ void fkos_describe(void)
 {
     fkos_log("[funkey] %s; power-off %s", g_report,
              g_takeover ? "taken over from FunKey-OS" : "not taken over (not a FunKey, no FUNKEY_POWERDOWN)");
+    if (g_nice_report[0])
+        fkos_log("[funkey] %s", g_nice_report);
+    if (g_takeover) {
+        if (g_relaunch[0])
+            fkos_log("[funkey] Instant Play: a power-off hands over to '%s save %s', so that the next boot starts "
+                     "the game again",
+                     g_instant_play, g_relaunch);
+        else
+            fkos_log("[funkey] Instant Play: none (no launcher next to the program); a power-off runs '%s now'",
+                     g_powerdown);
+    }
     if (g_watchdog_seconds != WATCHDOG_SECONDS)
         fkos_log("[funkey] test: power-off watchdog after %.1f s instead of %.1f s", g_watchdog_seconds,
                  WATCHDOG_SECONDS);
@@ -698,9 +912,21 @@ double fkos_poweroff_seconds(void)
     return fkos_poweroff_requested() ? now() - g_poweroff_time : 0;
 }
 
+int fkos_poweroff_may_write_settings(void)
+{
+    /* (writing first, then the stage; the watchdog does the other way round: one of the two sees the other) */
+    STORE(g_settings_writing, 1);
+    if (LOAD(g_stage) == STAGE_WATCHDOG) {
+        STORE(g_settings_writing, 0);
+        return 0;
+    }
+    return 1;
+}
+
 void fkos_poweroff_settings_written(void)
 {
     STORE(g_settings_written, 1);
+    STORE(g_settings_writing, 0);
 }
 
 void fkos_finish_poweroff(void)
@@ -716,20 +942,114 @@ void fkos_finish_poweroff(void)
     fkos_log("[funkey] power-off: finishing %.0f ms after the signal, the settings %s",
              (now() - g_poweroff_time) * 1000, LOAD(g_settings_written) ? "written" : "NOT written");
     if (!g_takeover) {
-        fkos_log("[funkey] (not a FunKey) would run: %s now", g_powerdown);
+        fkos_log("[funkey] (not a FunKey) would run: %s", g_relaunch[0] ? "instant_play save <launcher>"
+                                                                       : "powerdown now");
         return;
     }
     sync();
     fkos_restore_spi_power();
     reap_handle();
+    log_handover("the main loop");
     exec_poweroff();
 }
 
-/* ---- the amplifier -------------------------------------------------------------------------------------------- */
+void fkos_main_loop_turns(void)
+{
+    static int turning; /* (the main thread's own) */
+    int loading = LOOP_LOADING;
+    if (turning)
+        return;
+    if (CAS(g_loop, &loading, LOOP_TURNING)) {
+        turning = 1;
+        return;
+    }
+    for (;;) /* a power-off came during loading: the signal thread is powering off */
+        pause();
+}
+
+/* ---- the amplifier, the volume, the brightness ---------------------------------------------------------------- */
+
+/* FunKey-OS's command `name`, or its stand-in named by the environment variable `env_name`; NULL where there is
+   neither (not a FunKey) */
+static const char *fkos_command(const char *name, const char *env_name)
+{
+    const char *env = getenv(env_name);
+    if (env != NULL && *env)
+        return env;
+    return fkos_is_funkey() ? name : NULL;
+}
+
+int fkos_amp(int on)
+{
+    const char *cmd = fkos_command("audio_amp", "FUNKEY_AUDIO_AMP");
+    return cmd != NULL ? run_command(cmd, on ? "on" : "off", NULL, NULL, 0) : FKOS_NOT_HERE;
+}
 
 int fkos_amp_on(void)
 {
-    const char *env = getenv("FUNKEY_AUDIO_AMP");
-    const char *cmd = env != NULL && *env ? env : fkos_is_funkey() ? "audio_amp" : NULL;
-    return cmd != NULL ? run_command(cmd, "on", NULL) : -1;
+    int status = fkos_amp(1);
+    return status >= 0 ? status : -1;
+}
+
+static int get_percent(const char *name, const char *env_name, int *percent)
+{
+    const char *cmd = fkos_command(name, env_name);
+    char out[32];
+    int status;
+    if (cmd == NULL)
+        return FKOS_NOT_HERE;
+    status = run_command(cmd, "get", NULL, out, sizeof(out));
+    if (status == 0) {
+        if (out[0] < '0' || out[0] > '9')
+            return 255; /* (it said nothing usable: a failure) */
+        *percent = atoi(out) > 100 ? 100 : atoi(out);
+    }
+    return status;
+}
+
+static int set_percent(const char *name, const char *env_name, int percent)
+{
+    const char *cmd = fkos_command(name, env_name);
+    char value[16];
+    if (cmd == NULL)
+        return FKOS_NOT_HERE;
+    snprintf(value, sizeof(value), "%d", percent < 0 ? 0 : percent > 100 ? 100 : percent);
+    return run_command(cmd, "set", value, NULL, 0);
+}
+
+int fkos_volume_get(int *percent)
+{
+    return get_percent("volume", "FUNKEY_VOLUME", percent);
+}
+
+int fkos_volume_set(int percent)
+{
+    return set_percent("volume", "FUNKEY_VOLUME", percent);
+}
+
+int fkos_brightness_get(int *percent)
+{
+    return get_percent("brightness", "FUNKEY_BRIGHTNESS", percent);
+}
+
+int fkos_brightness_set(int percent)
+{
+    return set_percent("brightness", "FUNKEY_BRIGHTNESS", percent);
+}
+
+const char *fkos_status_text(int status)
+{
+    static char texts[4][32]; /* (a few at a time can be in one log line) */
+    static int next;
+    char *text;
+    if (status == 0)
+        return "done";
+    if (status == FKOS_NOT_HERE)
+        return "not run (not a FunKey)";
+    if (status == FKOS_NOT_RUN)
+        return "could not be run";
+    text = texts[next];
+    next = (next + 1) % 4;
+    snprintf(text, sizeof(texts[0]), "FAILED (status %d)", status);
+    return text;
 }

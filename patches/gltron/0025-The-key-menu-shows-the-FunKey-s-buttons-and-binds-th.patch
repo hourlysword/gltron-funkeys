@@ -1,0 +1,385 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HourlySword <hourlysword.dev@gmail.com>
+Date: Mon, 23 Nov 2026 14:12:46 -0500
+Subject: [PATCH] The key menu shows the FunKey's buttons and binds them
+
+On the FunKey S (the console layer's defaults define funkey_buttons)
+the key menu, "Buttons", has the console's two layouts, One player and
+Two players, each loaded into settings.keys while its menu is open (the
+layer's funkey_use_keys()), and names the buttons as they are marked:
+Up, Down, Left, Right, A, B, X, Y, L, R. A button pressed at the prompt
+is bound unless the layer keeps it for itself (funkey_refuse(): Start,
+Fn, Menu, and X with one player), which the prompt then says in red.
+Players 3 and 4 can be computer players or nobody: the buttons are for
+two.
+
+Everywhere: Escape leaves the key prompt with nothing bound (upstream
+bound it, and play takes Escape before any binding); the screenshot key
+takes a screenshot there; and a key bound to an action is taken from
+the action of the same layout that had it, which gets this one's old
+key, so that no key does two things. The prompt is two lines on a dark
+band, sized for the screen. One function makes the key items.
+---
+ scripts/menu.lua           | 151 +++++++++++++------------------------
+ scripts/menu_functions.lua |  50 +++++++++++-
+ src/game/gui.c             |  67 ++++++++++++++--
+ 3 files changed, 160 insertions(+), 108 deletions(-)
+
+diff --git a/scripts/menu.lua b/scripts/menu.lua
+index edaeb3f..5cb2f2a 100644
+--- a/scripts/menu.lua
++++ b/scripts/menu.lua
+@@ -173,87 +173,7 @@ Menu = {
+       store = function(value) settings.ai_player4 = value; c_resetGame(); end
+    },
+ 
+-   -- PlayerX_Key
+-   Player1_Left = { 
+-      type = MenuC.type.key, caption = "Turn Left",
+-      player = 1, event = "left"
+-	 },
+-   Player1_Right = { 
+-      type = MenuC.type.key, caption = "Turn Right",
+-      player = 1, event = "right"
+-   },
+-   Player1_GlanceLeft = { 
+-      type = MenuC.type.key, caption = "Glance Left",
+-      player = 1, event = "glance_left"
+-	 },
+-   Player1_GlanceRight = { 
+-      type = MenuC.type.key, caption = "Glance Right",
+-      player = 1, event = "glance_right"
+-   },
+-   Player1_Booster = { 
+-      type = MenuC.type.key, caption = "Booster",
+-      player = 1, event = "boost"
+-   },
+-   Player2_Left = { 
+-      type = MenuC.type.key, caption = "Turn Left",
+-      player = 2, event = "left"
+-	 },
+-   Player2_Right = { 
+-      type = MenuC.type.key, caption = "Turn Right",
+-      player = 2, event = "right"
+-   },
+-   Player2_GlanceLeft = { 
+-      type = MenuC.type.key, caption = "Glance Left",
+-      player = 2, event = "glance_left"
+-	 },
+-   Player2_GlanceRight = { 
+-      type = MenuC.type.key, caption = "Glance Right",
+-      player = 2, event = "glance_right"
+-   },
+-   Player2_Booster = { 
+-      type = MenuC.type.key, caption = "Booster",
+-      player = 2, event = "boost"
+-   },
+-   Player3_Left = { 
+-      type = MenuC.type.key, caption = "Turn Left",
+-      player = 3, event = "left"
+-	 },
+-   Player3_Right = { 
+-      type = MenuC.type.key, caption = "Turn Right",
+-      player = 3, event = "right"
+-   },
+-   Player3_GlanceLeft = { 
+-      type = MenuC.type.key, caption = "Glance Left",
+-      player = 3, event = "glance_left"
+-	 },
+-   Player3_GlanceRight = { 
+-      type = MenuC.type.key, caption = "Glance Right",
+-      player = 3, event = "glance_right"
+-   },
+-   Player3_Booster = { 
+-      type = MenuC.type.key, caption = "Booster",
+-      player = 3, event = "boost"
+-   },
+-   Player4_Left = { 
+-      type = MenuC.type.key, caption = "Turn Left",
+-      player = 4, event = "left"
+-	 },
+-   Player4_Right = { 
+-      type = MenuC.type.key, caption = "Turn Right",
+-      player = 4, event = "right"
+-   },
+-   Player4_GlanceLeft = { 
+-      type = MenuC.type.key, caption = "Glance Left",
+-      player = 4, event = "glance_left"
+-	 },
+-   Player4_GlanceRight = { 
+-      type = MenuC.type.key, caption = "Glance Right",
+-      player = 4, event = "glance_right"
+-   },
+-   Player4_Booster = { 
+-      type = MenuC.type.key, caption = "Booster",
+-      player = 4, event = "boost"
+-   },
++   -- PlayerX_Key: made by MenuKeyItems() below
+ 
+    -- TODO: fill in the rest of the items
+ 
+@@ -354,6 +274,21 @@ Menu = {
+    }
+ }
+ 
++-- The items of a key menu, one for each { name, caption, event [, player] }
++-- of actions: Menu[prefix .. name], binding the key for the player's event
++-- (the player given, unless the action names another)
++MenuKeyItems = function ( prefix, player, actions )
++   local items = {}
++   local i
++   for i = 1, getn(actions) do
++      local name = prefix .. actions[i][1]
++      Menu[name] = { type = MenuC.type.key, caption = actions[i][2],
++                     player = actions[i][4] or player, event = actions[i][3] }
++      items[i] = name
++   end
++   return items
++end
++
+ Menu.SetParent = function ( menu )
+ 										-- script_print("processing menu '" .. menu .. "'")
+ 										local _,entry
+@@ -449,26 +384,17 @@ Menu.PlayerConfigMenu.items = { "Player1", "Player2", "Player3", "Player4" }
+ Menu.KeyConfigMenu.items = { 
+    "Player1_KeyMenu", "Player2_KeyMenu", "Player3_KeyMenu", "Player4_KeyMenu"
+ }
+-Menu.Player1_KeyMenu.items = { 
+-	"Player1_Left", "Player1_Right",
+-	"Player1_GlanceLeft", "Player1_GlanceRight",
+-	"Player1_Booster",
+-}
+-Menu.Player2_KeyMenu.items = { 
+-	"Player2_Left", "Player2_Right",
+-	"Player2_GlanceLeft", "Player2_GlanceRight",
+-	"Player2_Booster",
+-}
+-Menu.Player3_KeyMenu.items = { 
+-	"Player3_Left", "Player3_Right",
+-	"Player3_GlanceLeft", "Player3_GlanceRight",
+-	"Player3_Booster",
+-}
+-Menu.Player4_KeyMenu.items = { 
+-	"Player4_Left", "Player4_Right",
+-	"Player4_GlanceLeft", "Player4_GlanceRight",
+-	"Player4_Booster",
++MenuKeyActions = {
++   { "Left", "Turn left", "left" },
++   { "Right", "Turn right", "right" },
++   { "GlanceLeft", "Glance left", "glance_left" },
++   { "GlanceRight", "Glance right", "glance_right" },
++   { "Booster", "Boost", "boost" }
+ }
++Menu.Player1_KeyMenu.items = MenuKeyItems( "Player1_", 1, MenuKeyActions )
++Menu.Player2_KeyMenu.items = MenuKeyItems( "Player2_", 2, MenuKeyActions )
++Menu.Player3_KeyMenu.items = MenuKeyItems( "Player3_", 3, MenuKeyActions )
++Menu.Player4_KeyMenu.items = MenuKeyItems( "Player4_", 4, MenuKeyActions )
+ 
+ Menu.VideoMenu.items = {
+    "AlphaTrails", "Halos",
+@@ -480,6 +406,31 @@ Menu.VideoMenu.items = {
+ 
+ Menu.AudioMenu.items = { "Music", "FX", "Music_Volume", "FX_Volume" }
+ 
++-- On the FunKey S (the console layer's defaults, which define
++-- funkey_buttons): the buttons in their two layouts, one player alone or
++-- players 1 and 2 sharing the console (settings.funkey_keys), each loaded
++-- into settings.keys while its menu is open; and two human players at most
++if funkey_buttons then
++   Menu.KeyConfigMenu.caption = "Buttons"
++   Menu.KeysOneMenu = { type = MenuC.type.menu, caption = "One player",
++                        enter = function() funkey_use_keys("one") end }
++   Menu.KeysTwoMenu = { type = MenuC.type.menu, caption = "Two players",
++                        enter = function() funkey_use_keys("two") end }
++   Menu.KeyConfigMenu.items = { "KeysOneMenu", "KeysTwoMenu" }
++   Menu.KeysOneMenu.items = MenuKeyItems( "KeysOne_", 1, MenuKeyActions )
++   Menu.KeysTwoMenu.items = MenuKeyItems( "KeysTwo_", 1, {
++      { "P1Left", "P1 turn left", "left" },
++      { "P1Right", "P1 turn right", "right" },
++      { "P1Booster", "P1 boost", "boost" },
++      { "P2Left", "P2 turn left", "left", 2 },
++      { "P2Right", "P2 turn right", "right", 2 },
++      { "P2Booster", "P2 boost", "boost", 2 } } )
++   Menu.Player3.labels = { "Computer", "None" }
++   Menu.Player3.values = { 1, 2 }
++   Menu.Player4.labels = { "Computer", "None" }
++   Menu.Player4.values = { 1, 2 }
++end
++
+ -- initialization code
+ Menu.SetNames()
+ Menu.SetParent( "RootMenu" )
+diff --git a/scripts/menu_functions.lua b/scripts/menu_functions.lua
+index acdff40..dba98f5 100644
+--- a/scripts/menu_functions.lua
++++ b/scripts/menu_functions.lua
+@@ -9,6 +9,9 @@ end
+ MenuAction[ MenuC.type.menu ] = function ( menu )
+    Menu.current = menu 
+    Menu.active = 1
++   if Menu[menu].enter then
++      Menu[menu].enter()
++   end
+ end
+ 
+ GetMenuValue[ MenuC.type.list ] = function ( menu )
+@@ -73,13 +76,58 @@ MenuAction[ MenuC.type.key ] = function ( menu )
+    local event = Menu[menu].event
+    configure_player = player
+    configure_event = event
++   configure_refused = nil
+    c_configureKeyboard()
+ end
+ 
++-- A key's name: on the FunKey S its button's (funkey_buttons, from the
++-- console layer's defaults)
++KeyName = function ( key )
++   if funkey_buttons then
++      if key == 0 then
++	 return "none"
++      elseif funkey_buttons[key] then
++	 return funkey_buttons[key]
++      end
++   end
++   return c_getKeyName( key )
++end
++
+ GetMenuValue[ MenuC.type.key ] = function ( menu )
+    local player = Menu[menu].player
+    local event = Menu[menu].event
+-   return c_getKeyName( settings.keys[ player ][ event ] )
++   return KeyName( settings.keys[ player ][ event ] )
++end
++
++-- The key pressed at the key prompt, for the action it asks for
++-- (configure_player, configure_event). A key that the game keeps for
++-- itself (funkey_refuse, on the FunKey S) is refused: configure_refused
++-- says why, and 0 is returned. Otherwise the key is bound, and 1 returned;
++-- an action of the same layout that had the key gets the one this action
++-- had, so that no key does two things.
++ConfigureKey = function ( key )
++   local player = configure_player
++   local event = configure_event
++   local players = getn(settings.keys)
++   local old = settings.keys[ player ][ event ]
++   local p, e, k
++
++   if funkey_refuse then
++      configure_refused = funkey_refuse(key)
++      if configure_refused then
++	 return 0
++      end
++      players = getn(settings.funkey_keys[ settings.funkey_keys.loaded ])
++   end
++   for p = 1, players do
++      for e, k in settings.keys[p] do
++	 if k == key and not (p == player and e == event) then
++	    settings.keys[p][e] = old
++	 end
++      end
++   end
++   settings.keys[ player ][ event ] = key
++   return 1
+ end
+ 
+ GetMenuValue[ MenuC.type.action ] = function ( menu )
+diff --git a/src/game/gui.c b/src/game/gui.c
+index bd0d2b9..82d70e8 100644
+--- a/src/game/gui.c
++++ b/src/game/gui.c
+@@ -3,6 +3,9 @@
+ #include <math.h>
+ 
+ #include "game/gltron.h"
++#ifdef FUNKEY_LAYER
++#include "funkey.h"
++#endif
+ 
+ /* FIXME: "ignored playMenuFX" */
+ void playMenuFX(int foo) { }
+@@ -109,16 +112,52 @@ void displayGui(void) {
+   SystemSwapBuffers();  
+ }
+ 
++/* the key prompt: two lines on a dark band at the bottom of the screen,
++   centred, the first red when the last key was refused */
+ void displayConfigure(void) {
+-  char message[] = "Press a key for this action!";
++  char refused[64] = "";
++  const char *message = "Press a key";
++  const char *cancel = "Escape: cancel";
++  int size, line, i;
++
++#ifdef FUNKEY_LAYER
++  if(funkey_console()) {
++    message = "Press a button";
++    cancel = "Fn: cancel";
++  }
++#endif
++  scripting_Run("return configure_refused or \"\"");
++  scripting_CopyStringResult(refused, sizeof(refused));
++
+   drawGuiBackground();
+   drawGuiLogo();
+   drawMenu(gScreen);
+ 
+   rasonly(gScreen);
+-  glColor3f(1.0, 1.0, 1.0);
+-  drawText(guiFtx, gScreen->vp_w / 6, 20,
+-	   gScreen->vp_w / (6.0f / 4.0f * strlen(message)), message);
++  size = gScreen->vp_h / 22;
++  line = size * 3 / 2;
++  glDisable(GL_TEXTURE_2D);
++  glEnable(GL_BLEND);
++  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
++  glColor4f(0, 0, 0, 0.8f);
++  glBegin(GL_QUADS);
++  glVertex2i(0, 0);
++  glVertex2i(gScreen->vp_w, 0);
++  glVertex2i(gScreen->vp_w, 3 * line);
++  glVertex2i(0, 3 * line);
++  glEnd();
++  glDisable(GL_BLEND);
++  for(i = 0; i < 2; i++) {
++    const char *text = i ? cancel : refused[0] ? refused : message;
++    if(i)
++      glColor3f(0.6f, 0.6f, 0.6f);
++    else if(refused[0])
++      glColor3f(1.0, 0.2f, 0.2f);
++    else
++      glColor3f(1.0, 1.0, 1.0);
++    drawText(guiFtx, (gScreen->vp_w - (int) strlen(text) * size) / 2,
++	     2 * line - i * line - line / 2 + (line - size) / 2, size, text);
++  }
+   SystemSwapBuffers();
+ }
+ 
+@@ -131,11 +170,25 @@ void idleGui(void) {
+ 	SystemPostRedisplay(); /* animate menu */
+ }
+ 
++/* the key prompt's key: bound to the action unless the game keeps it for
++   itself (ConfigureKey() in menu_functions.lua); Escape leaves the prompt
++   with nothing bound, and the screenshot key takes a screenshot, as it
++   does everywhere else */
+ void keyboardConfigure(int state, int key, int x, int y) {
+ 	if(state == SYSTEM_KEYSTATE_DOWN) {
+-		scripting_RunFormat("settings.keys[ configure_player ][ configure_event ]"
+-												"= %d", key);
+-		SystemExitLoop(RETURN_PROMPT_ESCAPE);
++		int bound = 0;
++		if(key == 27) {
++			SystemExitLoop(RETURN_PROMPT_ESCAPE);
++			return;
++		}
++		if(key == SYSTEM_KEY_F12) {
++			doPngScreenShot(gScreen);
++			return;
++		}
++		scripting_RunFormat("return ConfigureKey(%d)", key);
++		scripting_GetIntegerResult(&bound);
++		if(bound)
++			SystemExitLoop(RETURN_PROMPT_ESCAPE);
+ 	}
+ }
+ 
