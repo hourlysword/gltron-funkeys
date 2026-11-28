@@ -17,7 +17,8 @@ kind of pixel; a frame in play is 11 ms on the console, 89 pictures a second in 
 for two players, the buttons rebound from the game's menu, the FunKey menu, Instant Play, the final icons, the
 README and the kit and release scripts; a round holds 60 with one player and with two. My play test of the M5
 build, 2026-11-24: the text is readable on the real screen, two players side by side works well, the FunKey menu's
-volume and brightness work, and a power-off in a round comes back at the game's title. Next: M6.
+volume and brightness work, and a power-off in a round comes back at the game's title; side by side has been
+the two-player default since 2026-11-28. Next: M6.
 
 Numbers are marked *(upstream)* when they come from GLtron's source or its packagers, *(console)* when measured on a
 FunKey S in my other FunKey S projects, and *(estimate)* when they are guesses that a milestone below replaces with
@@ -184,8 +185,9 @@ where setup cost dominates.
 * **One or two players (my choice).** One player against up to three computer players, or two players on the one
   console, each with a view of their own, with computer players filling the arena. Upstream already has the
   two-view layout; it needs the same fit to 240×240 as the single view. Two 240×120 views one above the other give
-  the wider picture; two 120×240 views side by side put each view on its player's side of the console. Picked at a
-  play test. The three- and four-player layouts, the joystick code, the resolution menu, windowed mode and the
+  the wider picture; two 120×240 views side by side put each view on its player's side of the console. Both are in
+  (M5); side by side is the console's default, picked at my play test of M5, and one above the other is a choice in
+  the game's menu. The three- and four-player layouts, the joystick code, the resolution menu, windowed mode and the
   screenshot keys go. The mouse camera goes; the circling, behind and cockpit cameras stay.
 * **Menus and HUD remade for 240 pixels:** shorter labels, a minimum glyph height, options that do not apply
   removed. Whether upstream's 32-pixel-cell fonts stay readable when drawn at 8–12 pixels is checked in M2; the
@@ -401,7 +403,7 @@ Not needed: the sound mixer (M1: 0.6 ms).
 - [x] Menus re-laid out and trimmed, HUD sizes for 240 pixels (patches 0021, 0022, 0026, 0029): text from copies
       of upstream's fonts made for each size, nothing under 8 pixels high; the score, the map, the messages and the
       pause band each in a place of their own
-- [x] Two players (0027): one view above the other or side by side, chosen in the game's menu, the views filling
+- [x] Two players (0027): side by side or one above the other, chosen in the game's menu, the views filling
       the screen with the HUD in each. 15.0 ms a frame in the timed round in either layout, worst frames 25 to 30
       ms one above the other and 22 to 34 side by side; a scripted round holds 60
 - [x] The FunKey menu on the Menu button (VOLUME, BRIGHTNESS, SHOW FPS, EXIT GAME; no OVERCLOCK: 60 is reached at
@@ -420,8 +422,8 @@ Not needed: the sound mixer (M1: 0.6 ms).
 - [x] My play test (2026-11-24): the text all readable on the real screen, two players side by side, VOLUME and
       BRIGHTNESS in the FunKey menu, and a power-off in the middle of a round coming back at the game's title, all
       as they should be
-- [ ] Left open: which two-player layout is the default, the default arena size, a power-off during loading on
-      the console itself
+- [x] The two-player default (2026-11-28): side by side, after my play test
+- [ ] Left open: the default arena size, a power-off during loading on the console itself
 
 ### M6: release
 

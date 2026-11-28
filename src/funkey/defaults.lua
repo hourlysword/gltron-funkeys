@@ -18,9 +18,11 @@ settings.display_type = 3
 settings.playEffects = 1
 settings.playMusic = 1
 
--- Two players' views one above the other, 240x120 each (side by side, 120x240, is the other choice); the 2D map
--- "small", a quarter of a view's shorter side: 60 pixels square in the top right corner of one view
-settings.split_layout = 0
+-- Two players' views side by side, 120x240 each, player 1 on the left: each view on its player's side of the
+-- console (one above the other, 240x120 each, is the other choice in the game's menu, and a PC build's default).
+-- The 2D map "small", a quarter of a view's shorter side: 60 pixels square in the top right corner of one view, 30
+-- in each of two
+settings.split_layout = 1
 settings.map_ratio_w = 0.25
 settings.map_ratio_h = 0.25
 

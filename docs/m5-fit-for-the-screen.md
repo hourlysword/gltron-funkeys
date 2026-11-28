@@ -39,8 +39,9 @@ the middle of a round followed by switching on again brings the game back at its
   the frames that ran), the map at the top right and smaller (a quarter of the view's shorter side by default: 60
   pixels, where upstream's was 79 over the bottom corner), messages at the bottom left, the pause and the round's
   result on a dark band across the middle. On the console the band names the buttons: "Start: play", "Fn: menu".
-* **Two players.** Play Settings > Split: one view above the other, 240×120 each and player 1 on top (the
-  default), or side by side, 120×240 each and player 1 on the left, with a two-pixel line between. The views fill
+* **Two players.** Play Settings > Split: side by side, 120×240 each and player 1 on the left (the console's
+  default since 2026-11-28, after my play test), or one above the other, 240×120 each and player 1 on top (a PC
+  build's default), with a two-pixel line between. The views fill
   the screen; upstream's were 225×115 with a border. Side by side keeps the square view's 105 degrees up and down;
   one above the other keeps 105 degrees across and shows a band of the square view a little above its middle, so
   that the player's own cycle and the horizon are both in it.
@@ -169,7 +170,8 @@ itself:
 2026-11-24, the M5 build installed in Native games, started from the menu:
 
 * **The text** is all readable on the console's screen now.
-* **Two players side by side** works well.
+* **Two players side by side** works well. It became the console's default for two players afterwards
+  (2026-11-28); one above the other stays in the game's menu.
 * **The FunKey menu's** VOLUME and BRIGHTNESS work.
 * **A power-off in the middle of a round,** then switching on again: the game came back at its title, as Instant
   Play should have it.
@@ -178,8 +180,7 @@ itself:
 
 * **A power-off during loading** has not been tried on the console: in the test VM only.
 * **The hitch when a text size first appears** was not looked for on the console.
-* **Which two-player layout is the default** (one above the other, as it is, or side by side), and the default
-  arena size: mine to pick.
+* **The default arena size:** mine to pick.
 * **Not exercised by any test:** a held button repeating in the FunKey menu, the FunKey menu over the credits or
   the key prompt.
 * **A settings file from an earlier build** keeps its map size, 0.333, which the menu now calls "medium".

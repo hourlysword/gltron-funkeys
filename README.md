@@ -8,7 +8,7 @@ port draws the game's OpenGL with a software renderer written for it.
 
 - **Full speed:** a round runs at 60 pictures a second at the console's normal clock, with one player or two.
 - **One or two players:** one player against three computer players, or two players sharing the console in split
-  screen, one view above the other or side by side.
+  screen, each player's view on their own side of the screen (or one above the other, from the game's menu).
 - **Nothing to add:** GLtron's art, music and sounds are free and ship inside the OPK. Copy it over and play.
 - **Made for the screen:** the picture fills the 240x240 screen, and the menus, the map, the score and the messages
   are laid out again to be read on it.
@@ -56,8 +56,9 @@ port draws the game's OpenGL with a software renderer written for it.
 | Fn | the game's menu | the game's menu | back |
 | Menu | the FunKey menu | the FunKey menu | the FunKey menu |
 
-A two-player round is set up in the game's menu: Game, Players, Player 2: Human. The FunKey menu: VOLUME, BRIGHTNESS,
-SHOW FPS (pictures a second, top left) and EXIT GAME (A, then A again: the settings are written).
+A two-player round is set up in the game's menu: Game, Players, Player 2: Human. Its views are side by side; Game,
+Play Settings, Split: stacked puts them one above the other. The FunKey menu: VOLUME, BRIGHTNESS, SHOW FPS
+(pictures a second, top left) and EXIT GAME (A, then A again: the settings are written).
 
 ## How it's made
 
