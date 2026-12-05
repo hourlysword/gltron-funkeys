@@ -21,15 +21,15 @@ port draws the game's OpenGL with a custom software renderer.
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/title.png" width="360" alt="The title menu"><br>The title menu</td>
-    <td align="center"><img src="docs/screenshots/round.png" width="360" alt="A round, behind the cycle"><br>A round, behind the cycle</td>
+    <td align="center"><img src="docs/screenshots/title.png" width="360" alt="The title menu"><br>Title screen</td>
+    <td align="center"><img src="docs/screenshots/round.png" width="360" alt="A round, behind the cycle"><br>In-game, behind the bike</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/two-players.png" width="360" alt="Two players, side by side"><br>Two players, side by side</td>
+    <td align="center"><img src="docs/screenshots/two-players.png" width="360" alt="Two players, side by side"><br>Splitscreen mode</td>
     <td align="center"><img src="docs/screenshots/crash.png" width="360" alt="A crash"><br>A crash</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/menu.png" width="360" alt="Play Settings"><br>Play Settings</td>
+    <td align="center"><img src="docs/screenshots/menu.png" width="360" alt="Play Settings"><br>In-game settings</td>
     <td align="center"><img src="docs/screenshots/funkey-menu.png" width="360" alt="The FunKey menu"><br>The FunKey menu</td>
   </tr>
 </table>
