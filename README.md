@@ -19,8 +19,6 @@ port draws the game's OpenGL with a custom software renderer.
 
 ## Screenshots
 
-At the console's own 240x240, shown one and a half times the size.
-
 <table>
   <tr>
     <td align="center"><img src="docs/screenshots/title.png" width="360" alt="The title menu"><br>The title menu</td>
